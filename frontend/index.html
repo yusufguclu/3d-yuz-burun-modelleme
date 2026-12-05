@@ -143,6 +143,20 @@
             <div x-show="modelTime === null" class="text-sm text-gray-500" x-text="status"></div>
           </div>
           <div class="flex flex-wrap gap-2">
+            <details class="relative z-20" @keydown.escape="$el.open = false" @click.outside="$el.open = false">
+              <summary class="cursor-pointer rounded-lg bg-blue-50 px-3 py-2 text-sm font-medium text-blue-800 hover:bg-blue-100">Dışa aktar</summary>
+              <div class="absolute left-0 z-20 mt-1 grid w-56 gap-1 rounded-lg border border-slate-200 bg-white p-2 shadow-lg sm:right-0 sm:left-auto">
+                <button type="button" :disabled="exporting || generating" @click="exportModel('original')"
+                        class="rounded px-2 py-2 text-left text-sm hover:bg-slate-100 disabled:opacity-50">Model · Orijinal GLB</button>
+                <button type="button" :disabled="exporting || generating" @click="exportModel('edited')"
+                        class="rounded px-2 py-2 text-left text-sm hover:bg-slate-100 disabled:opacity-50">Düzenlenmiş GLB</button>
+                <button type="button" :disabled="exporting || generating" @click="exportModel('obj')"
+                        class="rounded px-2 py-2 text-left text-sm hover:bg-slate-100 disabled:opacity-50">Düzenlenmiş OBJ</button>
+                <button type="button" :disabled="exporting || generating" @click="exportModel('changes')"
+                        class="rounded px-2 py-2 text-left text-sm hover:bg-slate-100 disabled:opacity-50">Değişiklik JSON’u</button>
+                <p x-show="exporting" role="status" class="px-2 text-xs text-slate-600">Dosya hazırlanıyor…</p>
+              </div>
+            </details>
             <button @click="newPhotos()" :disabled="generating || deleting" type="button"
                     class="rounded-lg bg-gray-100 px-3 py-2 text-sm font-medium enabled:hover:bg-gray-200 disabled:opacity-50">Yeni fotoğraflar</button>
             <button @click="deleteData()" :disabled="!modelId || generating || deleting" type="button"
@@ -160,16 +174,20 @@
         </ul>
         <p x-show="deleteNotice" role="status" class="mt-2 text-sm text-green-700" x-text="deleteNotice"></p>
         <p x-show="deleteError" role="alert" class="mt-2 text-sm text-red-700" x-text="deleteError"></p>
+        <p x-show="exportError" role="alert" class="mt-2 text-sm text-red-700" x-text="exportError"></p>
       </header>
 
       <main class="flex min-h-0 flex-1 flex-col lg:flex-row">
 
         <!-- 3D alan: ekranın en büyük kısmı -->
         <section class="relative min-h-[50vh] flex-1"
+                 @pointerdown="startPick($event)" @pointermove="movePick($event)" @pointerup="finishPick($event)"
+                 @pointercancel="cancelPick($event)"
                  @dragover.prevent="dragging = true"
                  @dragleave.prevent="dragging = false"
                  @drop.prevent="onDrop($event)">
           <div id="viewer" class="absolute inset-0"></div>
+          <div id="picker-labels" x-show="debugPicker" class="pointer-events-none absolute inset-0 overflow-hidden" aria-hidden="true"></div>
 
           <div x-show="layout === 'split'" class="pointer-events-none absolute inset-0 grid grid-cols-2">
             <div class="border-r border-gray-400/60 pt-4 text-center">
@@ -179,10 +197,27 @@
               <span class="rounded-lg bg-white/90 px-3 py-1 text-sm font-semibold">Sonrası</span>
             </div>
           </div>
+          <div x-show="layout !== 'split'" class="pointer-events-none absolute inset-x-4 top-4 flex justify-between gap-2 text-sm font-semibold">
+            <span x-show="layout === 'curtain'" class="rounded-lg bg-white/90 px-3 py-1">Öncesi</span>
+            <span class="ml-auto rounded-lg bg-white/90 px-3 py-1">Sonrası</span>
+          </div>
+          <div x-show="layout === 'curtain'" x-cloak
+               class="absolute inset-y-0 z-10 flex w-9 -translate-x-1/2 touch-none cursor-ew-resize select-none items-center justify-center focus-visible:outline-2 focus-visible:outline-blue-700"
+               role="slider" tabindex="0" aria-label="Karşılaştırma perdesi" aria-valuemin="0" aria-valuemax="100"
+               :aria-valuenow="Math.round(curtainPosition * 100)" :style="{ left: (curtainPosition * 100) + '%' }"
+               @pointerdown.stop="startCurtain($event)" @pointermove.stop="moveCurtain($event)"
+               @pointerup.stop="stopCurtain($event)" @pointercancel.stop="stopCurtain($event)"
+               @lostpointercapture="stopCurtain($event)" @keydown.stop="stepCurtain($event)">
+            <div class="absolute inset-y-0 w-px bg-slate-800/80 shadow-[0_0_0_1px_#ffffffa6]"></div>
+            <div class="z-10 grid size-8 place-items-center rounded-full border border-slate-300 bg-white text-slate-800 shadow-sm" aria-hidden="true">
+              <svg viewBox="0 0 24 24" class="size-4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="m8 8-4 4 4 4m8-8 4 4-4 4M4 12h16" />
+              </svg>
+            </div>
+          </div>
 
           <!-- Görünüm adı -->
-          <div class="pointer-events-none absolute left-4 rounded-lg bg-white/90 px-3 py-1 text-sm font-medium"
-               :class="layout === 'split' ? 'bottom-4' : 'top-4'"
+          <div class="pointer-events-none absolute bottom-4 left-4 rounded-lg bg-white/90 px-3 py-1 text-sm font-medium"
                x-text="viewLabel"></div>
 
           <!-- Sürükle-bırak katmanı -->
@@ -195,15 +230,39 @@
         <!-- Sağ panel -->
         <aside class="min-h-0 w-full flex-1 overflow-y-auto border-t border-gray-200 bg-white p-5 lg:w-96 lg:flex-none lg:border-l lg:border-t-0">
 
-          <div class="mb-6 grid grid-cols-2 gap-2" role="group" aria-label="Karşılaştırma düzeni">
-            <button type="button" @click="setLayout('split')" :aria-pressed="layout === 'split'"
-                    :class="layout === 'split' ? 'bg-blue-600 text-white' : 'bg-gray-100 hover:bg-gray-200'"
-                    class="rounded-lg px-3 py-2 text-sm font-medium">Yan yana</button>
-            <button type="button" @click="setLayout('single')" :aria-pressed="layout === 'single'"
-                    :class="layout === 'single' ? 'bg-blue-600 text-white' : 'bg-gray-100 hover:bg-gray-200'"
-                    class="rounded-lg px-3 py-2 text-sm font-medium">Tek görünüm</button>
+          <div class="mb-3 grid grid-cols-3 gap-2" role="group" aria-label="Karşılaştırma düzeni">
+            <template x-for="mode in layouts" :key="mode.id">
+              <button type="button" @click="setLayout(mode.id)" :aria-pressed="layout === mode.id"
+                      :class="layout === mode.id ? 'bg-blue-600 text-white' : 'bg-gray-100 hover:bg-gray-200'"
+                      class="rounded-lg px-2 py-2 text-sm font-medium" x-text="mode.label"></button>
+            </template>
+          </div>
+          <div class="mb-6 grid grid-cols-2 gap-2" role="group" aria-label="Kadraj">
+            <button type="button" @click="setFraming('face')" :aria-pressed="framing === 'face'"
+                    class="rounded-lg border border-gray-200 px-2 py-1.5 text-sm font-medium hover:bg-gray-100 aria-pressed:border-blue-300 aria-pressed:bg-blue-50">Yüz</button>
+            <button type="button" @click="setFraming('nose')" :aria-pressed="framing === 'nose'"
+                    class="rounded-lg border border-gray-200 px-2 py-1.5 text-sm font-medium hover:bg-gray-100 aria-pressed:border-blue-300 aria-pressed:bg-blue-50">Burun</button>
           </div>
 
+          <section x-show="debugPicker" x-cloak class="mb-6 rounded-lg border border-amber-300 bg-amber-50 p-3" aria-labelledby="picker-heading">
+            <h2 id="picker-heading" class="font-semibold">Köşe seçici</h2>
+            <p x-show="!pickedVertex" class="mt-1 text-sm text-slate-700">Bir köşe seçmek için modele tıklayın.</p>
+            <dl x-show="pickedVertex" class="my-2 space-y-1 text-xs tabular-nums">
+              <div><dt class="inline font-medium">Vertex</dt> <dd class="inline" x-text="pickedVertex?.vertex"></dd></div>
+              <div><dt class="inline font-medium">X, Y, Z (mm)</dt> <dd class="inline" x-text="pickedVertex?.coordinatesMm.map(mm => mm.toFixed(2)).join(', ')"></dd></div>
+              <div><dt class="inline font-medium">Uca göre (mm)</dt> <dd class="inline" x-text="pickedVertex?.offsetMm.map(mm => mm.toFixed(2)).join(', ')"></dd></div>
+            </dl>
+            <div class="mt-2 flex gap-2">
+              <select x-model="pickerAnchor" aria-label="Çapa adı" class="min-w-0 flex-1 rounded border border-amber-300 bg-white px-2 py-1 text-sm">
+                <option value="">Çapa seçin</option>
+                <template x-for="name in pickerAnchorNames" :key="name"><option :value="name" x-text="name"></option></template>
+              </select>
+              <button type="button" @click="assignPickerAnchor()" :disabled="!pickedVertex || !pickerAnchor"
+                      class="rounded bg-amber-200 px-2 py-1 text-sm font-medium disabled:opacity-50">Ata</button>
+            </div>
+            <button type="button" @click="exportPickerAnchors()" :disabled="!pickerAnchorNames.length"
+                    class="mt-2 rounded border border-amber-300 bg-white px-2 py-1 text-sm font-medium disabled:opacity-50">Çapa JSON’unu indir</button>
+          </section>
           <h2 class="mb-3 text-sm font-semibold uppercase tracking-wide text-gray-500">Standart görünümler</h2>
           <div class="mb-6 grid grid-cols-2 gap-2">
             <template x-for="(v, key) in views" :key="key">
@@ -243,9 +302,11 @@
                 </template>
               </div>
             </template>
-            <div class="grid grid-cols-2 gap-2" x-show="noseGroups.length" x-cloak>
+            <div class="grid grid-cols-3 gap-2" x-show="noseGroups.length" x-cloak>
               <button type="button" @click="undoNose()" :disabled="!canUndoNose"
                       class="rounded-lg bg-gray-100 px-3 py-2 text-sm font-medium enabled:hover:bg-gray-200 disabled:opacity-40">Geri al</button>
+              <button type="button" @click="redoNose()" :disabled="!canRedoNose"
+                      class="rounded-lg bg-gray-100 px-3 py-2 text-sm font-medium enabled:hover:bg-gray-200 disabled:opacity-40">İleri al</button>
               <button type="button" @click="resetNose()" :disabled="!hasNoseChanges"
                       class="rounded-lg bg-gray-100 px-3 py-2 text-sm font-medium enabled:hover:bg-gray-200 disabled:opacity-40">Sıfırla</button>
             </div>

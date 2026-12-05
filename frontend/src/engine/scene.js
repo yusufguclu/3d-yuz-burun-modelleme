@@ -25,6 +25,7 @@ export const VIEWS = {
 const RIGHT_SIDE_SIGN = -1
 const LAYOUTS = {
   split: { columns: 2 },
+  curtain: { columns: 1 },
   single: { columns: 1 },
 }
 
@@ -34,10 +35,14 @@ export class Viewer {
     this.model = null          // yüklenen kafa (THREE.Object3D)
     this.beforeModel = null
     this.layout = 'split'
+    this.curtainPosition = 0.5
     this.headMesh = null       // kafanın ana mesh'i (deformasyon bunun üzerinde yapılacak)
     this.center = new THREE.Vector3()
     this.radius = 0.12         // kafa yarıçapı (metre), model yüklenince güncellenir
+    this.frameTarget = new THREE.Vector3()
+    this.frameRadius = 0.075
     this.onChange = () => {}   // UI'a durum bildirmek için
+    this.onRender = () => {}
 
     // Renderer
     this.renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true })
@@ -105,11 +110,27 @@ export class Viewer {
     this._resize()
   }
 
+  setCurtainPosition(fraction) {
+    this.curtainPosition = THREE.MathUtils.clamp(fraction, 0, 1)
+  }
+
+  comparisonPasses() {
+    const { width } = this
+    if (this.layout === 'single') return [{ before: false, x: 0, width, clipX: 0, clipWidth: width }]
+    const split = this.layout === 'split'
+    const cut = Math.round(width * (split ? 0.5 : this.curtainPosition))
+    return [
+      { before: true, x: 0, width: split ? cut : width, clipX: 0, clipWidth: cut },
+      { before: false, x: split ? cut : 0, width: split ? width - cut : width, clipX: cut, clipWidth: width - cut },
+    ]
+  }
+
   _tick() {
     const dt = this._clock.getDelta()
     if (this._tween) this._stepTween(dt)
     this.controls.update()
     this._render()
+    this.onRender()
   }
 
   renderNextFrame() {
@@ -125,28 +146,20 @@ export class Viewer {
   }
 
   _render() {
-    const { renderer, width, height } = this
-    const split = this.layout === 'split'
-    renderer.setScissorTest(split)
-    if (!split) {
-      renderer.setViewport(0, 0, width, height)
-      renderer.render(this.scene, this.camera)
-      return
-    }
-
-    const halfWidth = width / 2
+    const { renderer, height } = this
     const afterVisible = this.model?.visible
-    if (this.model) this.model.visible = false
-    if (this.beforeModel) this.beforeModel.visible = afterVisible
-    renderer.setViewport(0, 0, halfWidth, height)
-    renderer.setScissor(0, 0, halfWidth, height)
-    renderer.render(this.scene, this.camera)
-
+    const compare = this.layout !== 'single'
+    renderer.setScissorTest(compare)
+    for (const pass of this.comparisonPasses()) {
+      if (!pass.clipWidth) continue
+      if (this.model) this.model.visible = afterVisible && !pass.before
+      if (this.beforeModel) this.beforeModel.visible = afterVisible && pass.before
+      renderer.setViewport(pass.x, 0, pass.width, height)
+      if (compare) renderer.setScissor(pass.clipX, 0, pass.clipWidth, height)
+      renderer.render(this.scene, this.camera)
+    }
     if (this.beforeModel) this.beforeModel.visible = false
     if (this.model) this.model.visible = afterVisible
-    renderer.setViewport(halfWidth, 0, halfWidth, height)
-    renderer.setScissor(halfWidth, 0, halfWidth, height)
-    renderer.render(this.scene, this.camera)
   }
 
   // ---------- Model yükleme ----------
@@ -206,6 +219,8 @@ export class Viewer {
 
     // Kafanın ana mesh'i = en çok vertex'e sahip mesh
     this.headMesh = null
+    let headIndex = -1
+    let meshIndex = 0
     obj.traverse((o) => {
       if (o.isMesh) {
         if (o.material && 'roughness' in o.material) {
@@ -213,11 +228,21 @@ export class Viewer {
           o.material.metalness = 0
         }
         const n = o.geometry.attributes.position.count
-        if (!this.headMesh || n > this.headMesh.geometry.attributes.position.count) this.headMesh = o
+        if (!this.headMesh || n > this.headMesh.geometry.attributes.position.count) {
+          this.headMesh = o
+          headIndex = meshIndex
+        }
+        meshIndex++
       }
     })
     this.beforeModel = clone(obj)
-    this.beforeModel.traverse(o => { if (o.isMesh) o.geometry = o.geometry.clone() })
+    this.beforeHeadMesh = null
+    meshIndex = 0
+    this.beforeModel.traverse(o => {
+      if (!o.isMesh) return
+      o.geometry = o.geometry.clone()
+      if (meshIndex++ === headIndex) this.beforeHeadMesh = o
+    })
     this.beforeModel.visible = false
     this.scene.add(this.beforeModel)
 
@@ -226,7 +251,9 @@ export class Viewer {
     const sphere = box.getBoundingSphere(new THREE.Sphere())
     this.center.copy(sphere.center)
     this.radius = sphere.radius || 0.12
-    this.controls.target.copy(this.center)
+    this.frameTarget.copy(this.center)
+    if (!box.isEmpty()) this.frameTarget.z = box.max.z - 0.01
+    this.frameRadius = 0.075
     this._updateCameraLimits()
     this.setView('front', false)
     this.onChange()
@@ -245,15 +272,22 @@ export class Viewer {
 
   // ---------- 6 standart görünüm ----------
 
+  setFraming(target, radius, view = this.currentView, animate = true) {
+    this.frameTarget.copy(target)
+    this.frameRadius = radius
+    this._updateCameraLimits()
+    this.setView(view, animate)
+  }
+
   _fitDistance() {
     const verticalHalfFov = THREE.MathUtils.degToRad(this.camera.fov / 2)
     const horizontalHalfFov = Math.atan(Math.tan(verticalHalfFov) * this.camera.aspect)
-    return this.radius * 1.15 / Math.sin(Math.min(verticalHalfFov, horizontalHalfFov))
+    return this.frameRadius * 1.05 / Math.sin(Math.min(verticalHalfFov, horizontalHalfFov))
   }
 
   _updateCameraLimits() {
     const fitDistance = this._fitDistance()
-    this.controls.minDistance = this.radius * 1.2
+    this.controls.minDistance = this.frameRadius * 0.65
     this.controls.maxDistance = Math.max(this.radius * 8, fitDistance * 2)
     this.camera.far = Math.max(10, this.controls.maxDistance + this.radius * 2)
     this.camera.updateProjectionMatrix()
@@ -269,7 +303,7 @@ export class Viewer {
       Math.sin(az) * Math.cos(el),
       Math.sin(el),
       Math.cos(az) * Math.cos(el),
-    ).multiplyScalar(dist).add(this.center)
+    ).multiplyScalar(dist).add(this.frameTarget)
   }
 
   setView(name, animate = true) {
@@ -279,15 +313,17 @@ export class Viewer {
     if (!animate) {
       this.camera.position.copy(to)
       this.camera.up.set(0, 1, 0)
-      this.controls.target.copy(this.center)
+      this.controls.target.copy(this.frameTarget)
       this._tween = null
       return
     }
     // Küresel yörüngede yumuşak geçiş (düz çizgi yerine kafanın etrafından döner)
-    const from = this.camera.position.clone().sub(this.center)
-    const toRel = to.clone().sub(this.center)
+    const from = this.camera.position.clone().sub(this.controls.target)
+    const toRel = to.clone().sub(this.frameTarget)
     this._tween = {
       t: 0, dur: 0.6,
+      fromTarget: this.controls.target.clone(),
+      toTarget: this.frameTarget.clone(),
       from: new THREE.Spherical().setFromVector3(from),
       to: new THREE.Spherical().setFromVector3(toRel),
     }
@@ -295,7 +331,6 @@ export class Viewer {
     let d = this._tween.to.theta - this._tween.from.theta
     if (d > Math.PI) this._tween.to.theta -= 2 * Math.PI
     if (d < -Math.PI) this._tween.to.theta += 2 * Math.PI
-    this.controls.target.copy(this.center)
   }
 
   _stepTween(dt) {
@@ -307,7 +342,8 @@ export class Viewer {
       THREE.MathUtils.lerp(tw.from.phi, tw.to.phi, k),
       THREE.MathUtils.lerp(tw.from.theta, tw.to.theta, k),
     )
-    this.camera.position.setFromSpherical(s).add(this.center)
+    this.controls.target.lerpVectors(tw.fromTarget, tw.toTarget, k)
+    this.camera.position.setFromSpherical(s).add(this.controls.target)
     if (tw.t >= 1) this._tween = null
   }
 }

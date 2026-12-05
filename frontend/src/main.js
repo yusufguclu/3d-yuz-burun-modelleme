@@ -1,11 +1,18 @@
 import './style.css'
 import Alpine from 'alpinejs'
+import { Vector3 } from 'three'
 import { Viewer, VIEWS } from './engine/scene.js'
 import { NoseDeformer } from './engine/noseTools.js'
+import { VertexPicker } from './engine/vertexPicker.js'
+import { downloadFile, downloadJson, exportGlb, exportObj, exportTexture, makeChangesDocument } from './modelExport.js'
+import { renderPickerLabels } from './pickerLabels.js'
 import { check, reconstruct, purge, outputPath } from './api.js'
 import { MOCK_API } from './config.js'
 
 let viewer
+let picker
+let pickPointer
+let curtainDrag
 let staticVertexMap = null
 let modelVertexMap = null
 let modelAnchors = null
@@ -26,6 +33,12 @@ const uploadGroups = [
 ]
 const slots = uploadGroups.flatMap(group => group.slots)
 const slotIds = slots.map(slot => slot.id)
+const layouts = [
+  { id: 'split', label: 'Yan yana' },
+  { id: 'curtain', label: 'Perde' },
+  { id: 'single', label: 'Tek' },
+]
+const debugPicker = new URLSearchParams(window.location.search).get('debug') === 'picker'
 const photoExtensions = /\.(jpg|jpeg|png|heic|heif|webp)$/i
 const videoExtensions = /\.(mp4|mov)$/i
 const stageLabels = {
@@ -97,11 +110,17 @@ Alpine.data('app', () => ({
   stageTimes: [],
   modelWarnings: [],
   modelId: null,
+  exportModelId: '',
+  exporting: false,
+  exportError: '',
   deleting: false,
   deleteNotice: '',
   deleteError: '',
   views: VIEWS,
+  layouts,
   layout: 'split',
+  curtainPosition: 0.5,
+  framing: 'face',
   currentView: 'front',
   status: 'Hazırlanıyor…',
   info: { name: '-', vertexCount: 0, hasUV: false, hasTexture: false, sizeMm: 0 },
@@ -111,7 +130,12 @@ Alpine.data('app', () => ({
   noseValues: {},
   selectedTool: null,
   noseHistory: [{}],
+  historyIndex: 0,
   verification: [],
+  debugPicker,
+  pickedVertex: null,
+  pickerAnchor: '',
+  pickerAnchorNames: [],
 
   get canGenerate() {
     return !this.generating && !this.checking && !this.unassigned.length &&
@@ -119,7 +143,8 @@ Alpine.data('app', () => ({
   },
   get viewLabel() { return VIEWS[this.currentView]?.label ?? '' },
   get hasNoseChanges() { return Object.values(this.noseValues).some(value => value !== 0) },
-  get canUndoNose() { return this.noseHistory.length > 1 },
+  get canUndoNose() { return this.historyIndex > 0 },
+  get canRedoNose() { return this.historyIndex + 1 < this.noseHistory.length },
   get noseGroups() {
     const tools = this.noseConfig?.tools ?? []
     return [
@@ -136,9 +161,14 @@ Alpine.data('app', () => ({
     if (viewer) return
     viewer = new Viewer(document.getElementById('viewer'))
     window.viewer = viewer // tarayıcı konsolundan test için
+    if (this.debugPicker) {
+      picker = new VertexPicker(viewer)
+      viewer.onRender = renderPickerLabels(viewer, picker, document.getElementById('picker-labels'))
+    }
     viewer.onChange = () => {
       this.info = viewer.info()
       this.currentView = viewer.currentView
+      this.exportError = ''
       this.initNose()
     }
   },
@@ -282,6 +312,7 @@ Alpine.data('app', () => ({
       this.modelWarnings = warningsList(result?.warnings)
       if (result?.model_json_url && !metadata) this.modelWarnings.push('Model ölçümleri okunamadı. Varsayılan çapalar kullanılabilir.')
       this.modelId = result?.model_id ?? null
+      this.exportModelId = result?.model_id ?? viewer.model.name ?? 'model'
     } catch (error) {
       this.screen = 'upload'
       this.uploadError = error.message || '3D model oluşturulamadı. Lütfen tekrar deneyin.'
@@ -302,6 +333,7 @@ Alpine.data('app', () => ({
     this.stageTimes = []
     this.modelWarnings = []
     this.modelId = null
+    this.exportModelId = ''
     this.deleteNotice = ''
     this.deleteError = ''
     this.screen = 'upload'
@@ -357,6 +389,7 @@ Alpine.data('app', () => ({
     this.selectedTool = null
     this.noseValues = {}
     this.noseHistory = [{}]
+    this.historyIndex = 0
     this.verification = []
     const head = viewer.headMesh
     const vertexMap = modelVertexMap ?? staticVertexMap
@@ -364,11 +397,23 @@ Alpine.data('app', () => ({
     viewer.noseDeformer = this.noseConfig && head
       ? new NoseDeformer(head, Alpine.raw(this.noseConfig), map, noseMask, modelAnchors, flameAnchors)
       : null
+    this.setFraming('face', this.currentView, false)
+    if (picker) {
+      picker.setModel(viewer.noseDeformer, flameAnchors)
+      this.pickedVertex = null
+      this.pickerAnchor = ''
+      this.pickerAnchorNames = [...new Set([
+        ...Object.keys(flameAnchors?.anchors ?? {}),
+        ...Object.keys(this.noseConfig?.fallback_anchors ?? {}),
+        ...Object.keys(viewer.noseDeformer?.anchors ?? {}),
+      ])]
+    }
   },
 
   selectNoseTool(tool) {
+    const view = tool.ref_view ?? tool.ref_views?.[0] ?? this.currentView
     this.selectedTool = tool.id
-    this.setView(tool.ref_view)
+    this.setFraming('nose', view)
   },
 
   formatNoseValue(tool) {
@@ -384,18 +429,26 @@ Alpine.data('app', () => ({
   },
 
   commitNose() {
-    const last = this.noseHistory.at(-1)
+    const last = this.noseHistory[this.historyIndex]
     if (Object.keys({ ...last, ...this.noseValues }).some(id =>
       (last[id] ?? 0) !== (this.noseValues[id] ?? 0)
     )) {
-      this.noseHistory.push({ ...this.noseValues })
+      this.noseHistory.splice(this.historyIndex + 1, Infinity, { ...this.noseValues })
+      this.historyIndex++
     }
   },
 
   undoNose() {
-    if (!this.canUndoNose) return
-    this.noseHistory.pop()
-    this.noseValues = { ...this.noseHistory.at(-1) }
+    if (this.canUndoNose) this.restoreNose(this.historyIndex - 1)
+  },
+
+  redoNose() {
+    if (this.canRedoNose) this.restoreNose(this.historyIndex + 1)
+  },
+
+  restoreNose(index) {
+    this.historyIndex = index
+    this.noseValues = { ...this.noseHistory[index] }
     viewer.noseDeformer?.apply(Alpine.raw(this.noseValues))
   },
 
@@ -421,9 +474,122 @@ Alpine.data('app', () => ({
     this.currentView = key
   },
 
+  setFraming(level, view = this.currentView, animate = true) {
+    this.framing = level
+    const deformer = viewer.noseDeformer
+    const anchors = deformer?.anchors
+    const tip = anchors?.pronasale ?? deformer?.noseTip
+    const target = new Vector3()
+    if (!tip) {
+      target.copy(viewer.frameTarget)
+    } else {
+      const tool = deformer.tools.find(item => item.id === this.selectedTool)
+      const points = level === 'nose' ? tool?.anchors : anchors.nasion && anchors.subnasale ? [anchors.nasion, anchors.subnasale] : null
+      if (points?.length) {
+        for (const point of points) target.add(new Vector3(...point))
+        target.divideScalar(points.length)
+      } else {
+        target.fromArray(tip)
+        if (level === 'face') target.z -= 0.01
+      }
+      viewer.headMesh.localToWorld(target)
+    }
+    viewer.setFraming(target, level === 'nose' ? 0.035 : 0.075, view, animate)
+    this.currentView = viewer.currentView
+  },
+
   setLayout(layout) {
     viewer.setLayout(layout)
     this.layout = viewer.layout
+  },
+
+  setCurtain(fraction) {
+    viewer.setCurtainPosition(fraction)
+    this.curtainPosition = viewer.curtainPosition
+  },
+
+  startCurtain(event) {
+    if (curtainDrag || event.button !== 0) return
+    const handle = event.currentTarget
+    handle.setPointerCapture(event.pointerId)
+    curtainDrag = { id: event.pointerId, enabled: viewer.controls.enabled }
+    viewer.controls.enabled = false
+    this.moveCurtain(event)
+  },
+
+  moveCurtain(event) {
+    if (curtainDrag?.id !== event.pointerId) return
+    const { left, width } = viewer.container.getBoundingClientRect()
+    if (width) this.setCurtain((event.clientX - left) / width)
+  },
+
+  stopCurtain(event) {
+    if (curtainDrag?.id !== event.pointerId) return
+    viewer.controls.enabled = curtainDrag.enabled
+    curtainDrag = null
+  },
+
+  stepCurtain(event) {
+    const positions = { ArrowLeft: this.curtainPosition - 0.03, ArrowRight: this.curtainPosition + 0.03, Home: 0, End: 1 }
+    if (!Object.hasOwn(positions, event.key)) return
+    event.preventDefault()
+    this.setCurtain(positions[event.key])
+  },
+
+  startPick(event) {
+    if (!picker || event.target !== viewer.renderer.domElement || !event.isPrimary || event.button !== 0) return
+    pickPointer = { id: event.pointerId, x: event.clientX, y: event.clientY }
+  },
+
+  movePick(event) {
+    if (pickPointer?.id !== event.pointerId) return
+    if (Math.hypot(event.clientX - pickPointer.x, event.clientY - pickPointer.y) > 5) pickPointer = null
+  },
+
+  cancelPick(event) {
+    if (pickPointer?.id === event.pointerId) pickPointer = null
+  },
+
+  finishPick(event) {
+    if (pickPointer?.id !== event.pointerId) return
+    this.movePick(event)
+    if (pickPointer) this.pickedVertex = picker.pick(event.clientX, event.clientY) ?? this.pickedVertex
+    pickPointer = null
+  },
+
+  assignPickerAnchor() {
+    picker?.assign(this.pickerAnchor)
+  },
+
+  exportPickerAnchors() {
+    if (picker?.anchorFile) downloadJson('flame_anchors.json', picker.anchorFile)
+  },
+
+  async exportModel(format) {
+    if (this.exporting || this.generating || !viewer?.model) return
+    const id = this.exportModelId || 'model'
+    const filename = String(id).replace(/[^\p{L}\p{N}_.-]/gu, '-')
+    this.exporting = true
+    this.exportError = ''
+    try {
+      if (format === 'changes') {
+        downloadJson(`${filename}-degisiklikler.json`, makeChangesDocument(id, viewer.noseDeformer?.getChanges() ?? {}))
+      } else if (format === 'obj') {
+        const obj = await exportObj(viewer.model)
+        const png = await exportTexture(viewer.headMesh)
+        downloadFile(`${filename}-duzenlenmis.obj`, obj, 'text/plain')
+        if (png) downloadFile(`${filename}-texture.png`, png, 'image/png')
+      } else {
+        const original = format === 'original'
+        const glb = await exportGlb(original ? viewer.beforeModel : viewer.model)
+        downloadFile(`${filename}-${original ? 'orijinal' : 'duzenlenmis'}.glb`, glb, 'model/gltf-binary')
+      }
+    } catch (error) {
+      console.error(error)
+      this.exportError = 'Dosya dışa aktarılamadı. Lütfen tekrar deneyin.'
+    } finally {
+      this.exporting = false
+    }
   },
 
   async loadFile(file) {
@@ -434,6 +600,7 @@ Alpine.data('app', () => ({
       modelAnchors = null
       await viewer.loadGLB(file)
       this.info = { ...viewer.info(), name: file.name }
+      this.exportModelId = file.name.replace(/\.[^.]+$/, '')
       this.currentView = 'front'
       this.status = `${file.name} yüklendi`
     } catch (e) {
@@ -452,9 +619,17 @@ Alpine.start()
 // Klavye kısayolları: 1-6 standart görünümler
 const keys = Object.keys(VIEWS)
 window.addEventListener('keydown', (e) => {
-  const i = Number(e.key) - 1
-  if (i >= 0 && i < keys.length && e.target.tagName !== 'INPUT') {
-    const app = Alpine.$data(document.querySelector('[x-data]'))
-    if (app.screen === 'editor') app.setView(keys[i])
+  const app = Alpine.$data(document.querySelector('[x-data]'))
+  if (app.screen !== 'editor' || e.defaultPrevented) return
+  const target = e.target
+  const writing = target.isContentEditable || target.matches?.('textarea, select, input:not([type="range"])')
+  if (writing) return
+  if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === 'z') {
+    e.preventDefault()
+    if (e.shiftKey) app.redoNose()
+    else app.undoNose()
+    return
   }
+  const i = Number(e.key) - 1
+  if (!e.ctrlKey && !e.metaKey && !e.altKey && i >= 0 && i < keys.length && target.tagName !== 'INPUT') app.setView(keys[i])
 })
