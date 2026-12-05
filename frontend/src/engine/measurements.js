@@ -8,6 +8,7 @@ export const MEASUREMENTS = [
   { id: 'goode_ratio', label: 'Goode oranı', unit: '', digits: 2 },
   { id: 'alar_width_mm', label: 'Kanat genişliği', unit: 'mm' },
   { id: 'alar_base_width_mm', label: 'Kanat tabanı genişliği', unit: 'mm' },
+  { id: 'columella_length_mm', label: 'Kolumella uzunluğu', unit: 'mm' },
   { id: 'intercanthal_mm', label: 'İç kantüs arası', unit: 'mm' },
   { id: 'midline_deviation_mm', label: 'Orta hattan sapma', unit: 'mm' },
 ]
@@ -57,6 +58,8 @@ export function measureAnchors(points) {
     goode_ratio: tipProjection !== null && noseLength > 0 ? tipProjection / noseLength : null,
     alar_width_mm: alarWidth,
     alar_base_width_mm: distanceMm(alar_base_r, alar_base_l),
+    // Subnazale ile kolumella–lobül birleşimi arası (Delikler arası köprü aracı bunu değiştirir).
+    columella_length_mm: distanceMm(subnasale, columella),
     intercanthal_mm: intercanthal,
     // Burun ucunun yüz orta hattına yatay uzaklığı (yön önemsiz).
     midline_deviation_mm: pronasale && glabella && labrale_superius

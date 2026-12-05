@@ -39,18 +39,21 @@ function guidesFor(sample) {
     nose_length_mm: distanceGuide(p.nasion, p.pronasale, new Vector3(0, 0.006, -0.010)),
     alar_width_mm: distanceGuide(p.alar_crest_r, p.alar_crest_l, new Vector3(0, 0.005, 0.007)),
     alar_base_width_mm: distanceGuide(p.alar_base_r, p.alar_base_l, new Vector3(0, -0.009, 0.004)),
+    columella_length_mm: distanceGuide(p.subnasale, p.columella, new Vector3(0.006, 0, 0)),
     intercanthal_mm: distanceGuide(p.endocanthion_r, p.endocanthion_l, new Vector3(0, 0.004, 0.006)),
     midline_deviation_mm: midline && p.pronasale && distanceGuide(midline, p.pronasale, new Vector3(0, -0.004, 0.004)),
   }
 }
 
-const PROFILES = new Set(['nasofrontal_deg', 'nasolabial_deg', 'tip_projection_mm', 'nose_length_mm'])
+const PROFILES = new Set(['nasofrontal_deg', 'nasolabial_deg', 'tip_projection_mm', 'nose_length_mm', 'columella_length_mm'])
 const WIDTHS = new Set(['alar_width_mm', 'alar_base_width_mm', 'intercanthal_mm', 'midline_deviation_mm'])
+const BOTTOM = new Set(['alar_width_mm', 'alar_base_width_mm', 'columella_length_mm'])
 const cameraDirection = new Vector3()
 
 export function visibleMeasurementIds(camera) {
   camera.getWorldDirection(cameraDirection).negate()
-  if (cameraDirection.y < -0.55 || (cameraDirection.z > 0.6 && Math.abs(cameraDirection.x) < 0.45)) return WIDTHS
+  if (cameraDirection.y < -0.55) return BOTTOM
+  if (cameraDirection.z > 0.6 && Math.abs(cameraDirection.x) < 0.45) return WIDTHS
   if (Math.abs(cameraDirection.x) > 0.75) return PROFILES
   return null
 }
