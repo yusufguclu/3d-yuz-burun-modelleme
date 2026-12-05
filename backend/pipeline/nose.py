@@ -50,6 +50,43 @@ def _bands(verts, nose_idx, face_idx):
     return (float(ny.min()), float(ny.max())), (float(fy.min()), float(fy.max()))
 
 
+def _fit_camera_as_profile(cam: dict, img: np.ndarray):
+    """Oturtma kamerasını (OpenCV, tam çözünürlük) küçültülmüş profil görüntüsüne ProfileCamera olarak taşır."""
+    from .nose_edges import _view_angle
+    from .silhouette import ProfileCamera
+
+    sx, sy = img.shape[1] / cam["width"], img.shape[0] / cam["height"]
+    R, t = np.asarray(cam["R"], np.float64), np.asarray(cam["t"], np.float64)
+    pc = ProfileCamera(_view_angle(R)[0], 0.0, R, t, cam["f"] * sx, cam["cx"] * sx, cam["cy"] * sy,
+                       (1.0, np.eye(2), np.zeros(2)), 0.0, 0.0, np.zeros((0, 2)))
+    return pc
+
+
+def _mask_non_nose_rows(obs, cam, verts: np.ndarray, faces: np.ndarray, nose_idx: np.ndarray) -> None:
+    """Baş siluetinin o satırda burundan değil başka bir yerden (yarım profilde karşı kaş/göz çukuru, alın)
+    geçtiği satırları obs.border ile dışarıda bırakır: orada fotoğraf konturu burnun değildir ve burnu
+    yanlışlıkla dışa iter. Model tarafında karar: tüm kafanın satır-uç konturu, burun konturundan
+    1,5 px'ten fazla dışarıdaysa satır burun silueti değildir. mm_per_px da bu kamera için hesaplanır."""
+    from . import nose_contour, silhouette
+
+    pall = cam.project(verts)
+    zc = (verts @ cam.R.T + cam.t)[:, 2]
+    if not cam.mm_per_px:
+        s = cam.sim[0]
+        cam.mm_per_px = float(np.median(zc[nose_idx])) / cam.f / s * 1000.0
+    m = silhouette.render_mask(pall, zc, faces, obs.wh)
+    full = silhouette.front_contour(m, obs.direction)
+    full_x = {int(y): x for x, y in full}
+    edges = nose_contour.local_edges(faces, nose_idx, len(verts))
+    ok, nx, *_ = nose_contour.rows(pall[nose_idx], edges, obs.contour[:, 1], obs.direction)
+    bad = np.zeros(len(obs.contour), bool)
+    for i, (x, y) in enumerate(obs.contour):
+        fx = full_x.get(int(y))
+        if ok[i] and fx is not None and (fx - nx[i]) * obs.direction > 1.5:
+            bad[i] = True
+    obs.border = obs.border | bad
+
+
 def refine_nose(geometry: Geometry, views: list[View], ctx: Context) -> Geometry:
     if os.environ.get("BURUN_NOSE", "1") == "0" or geometry.vertices is None:
         return geometry
@@ -69,6 +106,12 @@ def refine_nose(geometry: Geometry, views: list[View], ctx: Context) -> Geometry
     f35 = float(geometry.metrics.get("fit", {}).get("f35") or 26.0)
 
     profiles = []
+    # BURUN_NOSE_PROFILE_CAM=fit: yüzü bulunan profil/yarım profil fotoğrafı (ör. 60°) oturtmada zaten
+    # kamerası çözülmüş bir görünümdür; o kamera kullanılır. Yüzsüzlerde 90° öncülü yok, açı 50–105° taranır.
+    from . import nose_contour
+
+    new_cam = nose_contour.profile_fit_camera()
+    fit_cams = {c.get("view_index"): c for c in geometry.cameras} if new_cam else {}
     for v in views:
         if "silhouette" not in (v.roles or []) or v.image is None:
             continue
@@ -80,24 +123,38 @@ def refine_nose(geometry: Geometry, views: list[View], ctx: Context) -> Geometry
                 import cv2
 
                 img = cv2.resize(img, (round(img.shape[1] * k), round(img.shape[0] * k)), interpolation=cv2.INTER_AREA)
-            obs = silhouette.observe(vid, img)
+            fc = fit_cams.get(v.index)
+            if fc is not None:   # kamera biliniyor: yüzün baktığı yön de (saçsız/kel başta tahmin şaşabilir)
+                from .nose_edges import _view_angle
+
+                obs = silhouette.observe(vid, img, direction=_view_angle(np.asarray(fc["R"]))[1])
+            else:
+                obs = silhouette.observe(vid, img)
             fr = (obs.contour[:, 1] >= obs.face_rows[0]) & (obs.contour[:, 1] <= obs.face_rows[1])
             border = float(obs.border[fr].mean()) if fr.any() else 1.0
             if border > MAX_BORDER:
                 rep["profiles"].append({"view": vid, "skip": f"kadraj dışı (%{100 * border:.0f} kenarda)"})
                 continue
-            # kullanıcının/otomatiğin 90° yuvasına koyduğu FOTOĞRAF ≈ tam profil; video karesinin açısı bilinmez
-            prior = (90.0, 10.0) if v.kind == "image" and str(v.slot or "").endswith("90") else None
-            cam = silhouette.fit_profile_camera(obs, verts, flame.faces_np, nb, fb, an["pronasale"], an["nasion"],
-                                                float(verts[an["glabella"], 1]), f35=f35, yaw_prior=prior)
-            cam_mm = cam.rms_px * cam.mm_per_px
+            if fc is not None:
+                cam = _fit_camera_as_profile(fc, img)
+                cam_mm = 0.0
+            else:
+                # kullanıcının/otomatiğin 90° yuvasına koyduğu FOTOĞRAF ≈ tam profil; video karesinin açısı bilinmez
+                prior = (90.0, 10.0) if v.kind == "image" and str(v.slot or "").endswith("90") and not new_cam else None
+                cam = silhouette.fit_profile_camera(obs, verts, flame.faces_np, nb, fb, an["pronasale"], an["nasion"],
+                                                    float(verts[an["glabella"], 1]), f35=f35, yaw_prior=prior,
+                                                    wide=new_cam)
+                cam_mm = cam.rms_px * cam.mm_per_px
+            if new_cam:
+                _mask_non_nose_rows(obs, cam, verts, flame.faces_np, nose_idx)
             if cam_mm > MAX_CAM_MM:
                 rep["profiles"].append({"view": vid, "skip": f"hizalama zayıf ({cam_mm:.1f} mm)", "yaw": cam.yaw})
                 continue
             band = (verts[:, 1] >= nb[0]) & (verts[:, 1] <= nb[1])
             pb = cam.project(verts[band])
             profiles.append((obs, cam, (float(pb[:, 1].min()), float(pb[:, 1].max()))))
-            rep["profiles"].append({"view": vid, "yaw": cam.yaw, "pitch": cam.pitch, "cam_mm": round(cam_mm, 2)})
+            rep["profiles"].append({"view": vid, "yaw": round(cam.yaw, 1), "pitch": round(cam.pitch, 1), "cam_mm": round(cam_mm, 2),
+                                    "camera": "oturtma" if fc is not None else "siluet"})
         except Exception as exc:  # tek görünüm akışı durdurmasın
             rep["profiles"].append({"view": vid, "skip": f"{type(exc).__name__}: {exc}"})
     # ±45° burun konturu: oturtma kamerası olan çapraz görünümler (zorunlu üç fotoğrafla da çalışır)
@@ -113,7 +170,8 @@ def refine_nose(geometry: Geometry, views: list[View], ctx: Context) -> Geometry
             try:
                 lm = np.asarray(v.landmarks)
                 face_h = float(np.ptp(lm[:, 1]) * cam["height"])
-                res = nose_edges.side_contour(vid, v.image, cam, verts, nose_idx, an["pronasale"], an["nasion"], face_h)
+                res = nose_edges.side_contour(vid, v.image, cam, verts, nose_idx, an["pronasale"], an["nasion"], face_h,
+                                              faces=flame.faces_np)
                 if res is not None:
                     profiles.append(res)
                     rep["profiles"].append({"view": vid, "kind": "kenar", "angle": round(res[1].yaw, 1), "points": int(len(res[0].contour))})

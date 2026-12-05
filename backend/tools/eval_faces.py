@@ -63,7 +63,8 @@ DEBUG_ROOT = ROOT / "workspace" / "debug" / "eval"
 REF_PRIOR = (90.0, 10.0)
 BAND_TIP_EXT = 0.10    # bant uçtan bu kadar (kök–uç boyunun oranı) aşağı uzar: uç düşüklüğü görünsün
 NOSE_SKIP_EXT = 0.60   # burun dışı hata için uçtan bu kadar aşağısı da burun sayılır (kolumella, subnazale)
-ENV_KEYS = ("BURUN_NOSE", "BURUN_NOSE_EDGES", "BURUN_NOSE_FREE")
+ENV_KEYS = ("BURUN_NOSE", "BURUN_NOSE_EDGES", "BURUN_NOSE_FREE",
+            "BURUN_NOSE_V2", "BURUN_NOSE_CONTOUR", "BURUN_NOSE_EDGE_DP", "BURUN_NOSE_PROFILE_CAM")
 
 # Ayar adı → (ortam anahtarları, MAX_CAM_MM ya da None)
 SETTINGS = [
@@ -71,6 +72,12 @@ SETTINGS = [
     ("varsayılan", {}, None),
     ("BURUN_NOSE_EDGES=0", {"BURUN_NOSE_EDGES": "0"}, None),
     ("BURUN_NOSE_FREE=0", {"BURUN_NOSE_FREE": "0"}, None),
+    # Ayberk/Claude: burun ince ayarı v2 (ayrıntı: docs/burun-v2.md)
+    ("V2 (hepsi)", {"BURUN_NOSE_V2": "1"}, None),
+    ("V2 FREE=0", {"BURUN_NOSE_V2": "1", "BURUN_NOSE_FREE": "0"}, None),
+    ("kontur=kenar", {"BURUN_NOSE_CONTOUR": "edge"}, None),
+    ("kontur+DP", {"BURUN_NOSE_CONTOUR": "edge", "BURUN_NOSE_EDGE_DP": "1"}, None),
+    ("profil kamerası=oturtma", {"BURUN_NOSE_PROFILE_CAM": "fit"}, None),
 ]
 SETTINGS_CAM = [("MAX_CAM_MM=2.0", {}, 2.0), ("MAX_CAM_MM=3.0", {}, 3.0)]
 

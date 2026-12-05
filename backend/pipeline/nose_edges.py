@@ -30,6 +30,70 @@ MIN_MATCHES = 12
 MAX_SIDE = 1600          # kenar arama bu çözünürlükte (uzun kenar)
 
 
+DP_SIGMA_MM = 2.5      # kenarın model konturundan beklenen sapması (öncül)
+DP_JUMP = 0.15         # satırdan satıra 1 px yana kaymanın cezası (kenar gücü birimi)
+DP_MAX_STEP = 3        # satır başına en çok bu kadar px yana kayabilir
+
+
+def _dp_chain(gx: np.ndarray, row_x: dict, d: int, half: int, g_ref: float, mmpp: float):
+    """Burun dış çizgisini satır satır SÜREKLİ bir eğri olarak seçer (BURUN_NOSE_EDGE_DP=1).
+
+    Eski seçim her satırda pencere içindeki en güçlü kenarı alıyordu: yanaktaki gölge, saç ya da arka plan
+    kenarı burun konturundan güçlüyse oraya atlıyor (sentetik ölçüm: ortalama 1,5–3 mm dışarıda). Burada:
+    - Kenarın yönü (koyudan açığa ya da tersi) tüm çizgide aynıdır: iki yön ayrı ayrı denenir, iyisi seçilir.
+    - Model konturuna yakınlık öncülü (σ = DP_SIGMA_MM) ve satırlar arası süreklilik (dinamik programlama).
+    Döner (noktalar, model x'leri); güçsüz satırlar atılır."""
+    ys = sorted(row_x)
+    if len(ys) < 3 or g_ref <= 0:
+        return [], []
+    offs = np.arange(-half, half + 1)
+    sig_px = max(1.0, DP_SIGMA_MM / max(mmpp, 1e-6))
+    prior = 0.5 * (offs / sig_px) ** 2
+    G = np.zeros((len(ys), len(offs)))
+    for i, y in enumerate(ys):
+        xs = np.round(row_x[y] + offs).astype(int)
+        okx = (xs >= 0) & (xs < gx.shape[1]) & (0 <= y < gx.shape[0])
+        G[i, okx] = gx[y, xs[okx]] * d / g_ref          # dışa doğru işaretli gradyan
+    best = None
+    for pol in (1.0, -1.0):
+        E = np.maximum(0.0, pol * G)
+        U = E - prior
+        acc = U[0].copy()
+        back = np.zeros((len(ys), len(offs)), np.int64)
+        for i in range(1, len(ys)):
+            cand = np.full((2 * DP_MAX_STEP + 1, len(offs)), -np.inf)
+            for k, st in enumerate(range(-DP_MAX_STEP, DP_MAX_STEP + 1)):
+                src = np.arange(len(offs)) - st
+                ok = (src >= 0) & (src < len(offs))
+                cand[k, ok] = acc[src[ok]] - DP_JUMP * abs(st)
+            kbest = np.argmax(cand, 0)
+            back[i] = np.arange(len(offs)) - (kbest - DP_MAX_STEP)
+            acc = cand[kbest, np.arange(len(offs))] + U[i]
+        j = int(np.argmax(acc))
+        total = float(acc[j])
+        path = [j]
+        for i in range(len(ys) - 1, 0, -1):
+            j = int(back[i, j])
+            path.append(j)
+        path = path[::-1]
+        if best is None or total > best[0]:
+            best = (total, pol, path, E)
+    _, pol, path, E = best
+    pts, model_x = [], []
+    for i, (y, j) in enumerate(zip(ys, path)):
+        if E[i, j] < EDGE_REL_THR:
+            continue
+        # alt piksel: komşu üç değere parabol
+        frac = 0.0
+        if 0 < j < len(offs) - 1:
+            a, b, c = E[i, j - 1], E[i, j], E[i, j + 1]
+            den = a - 2 * b + c
+            frac = float(np.clip(0.5 * (a - c) / den, -0.5, 0.5)) if abs(den) > 1e-9 else 0.0
+        pts.append((row_x[y] + offs[j] + frac + 0.5, y + 0.5))
+        model_x.append(row_x[y])
+    return pts, model_x
+
+
 def _view_angle(R: np.ndarray) -> tuple[float, int]:
     """Yüzün kameraya göre dönüklüğü (derece) ve burnun görüntüde baktığı yön (−1 sol, +1 sağ)."""
     n = np.asarray(R) @ np.array([0.0, 0.0, 1.0])
@@ -38,7 +102,8 @@ def _view_angle(R: np.ndarray) -> tuple[float, int]:
 
 
 def side_contour(view_id: str, rgb: np.ndarray, cam: dict, verts: np.ndarray, nose_idx: np.ndarray,
-                 tip_vid: int, nasion_vid: int, face_h_px: float) -> tuple[ProfileObs, ProfileCamera, tuple] | None:
+                 tip_vid: int, nasion_vid: int, face_h_px: float,
+                 faces: np.ndarray | None = None) -> tuple[ProfileObs, ProfileCamera, tuple] | None:
     """Bir çapraz görünümde burun dış çizgisi kenarlarını bulur. Uygun değilse None."""
     R, t = np.asarray(cam["R"]), np.asarray(cam["t"])
     ang, d = _view_angle(R)
@@ -62,12 +127,29 @@ def side_contour(view_id: str, rgb: np.ndarray, cam: dict, verts: np.ndarray, no
     if roi.size == 0:
         return None
     thr = EDGE_REL_THR * float(np.percentile(roi, 95))
+    from . import nose_contour
+
+    row_x = None
+    if nose_contour.enabled():   # siluetin satırdaki gerçek yeri (köşe değil, üçgen kenarı)
+        edges = nose_contour.local_edges(faces, nose_idx, len(verts)) if faces is not None else None
+        if edges is not None and len(edges):
+            ys = np.arange(y0, y1 + 1, dtype=np.float64)
+            ok, xs, *_ = nose_contour.rows(pv, edges, ys, d)
+            row_x = {int(y): float(x) for y, x, o in zip(ys, xs, ok) if o}
     pts, model_x = [], []
-    for y in range(y0, y1 + 1):
-        near = np.flatnonzero(np.abs(pv[:, 1] - y) < 1.5)
-        if not len(near):
-            continue
-        xm = float(pv[near, 0][np.argmax(pv[near, 0] * d)])
+    if row_x is not None and nose_contour.edge_dp():
+        gxs = cv2.Scharr(gray.astype(np.float32), cv2.CV_32F, 1, 0)
+        pts, model_x = _dp_chain(gxs, row_x, d, half, float(np.percentile(roi, 95)), pcam.mm_per_px)
+    for y in ([] if pts else range(y0, y1 + 1)):
+        if row_x is not None:
+            if y not in row_x:
+                continue
+            xm = row_x[y]
+        else:
+            near = np.flatnonzero(np.abs(pv[:, 1] - y) < 1.5)
+            if not len(near):
+                continue
+            xm = float(pv[near, 0][np.argmax(pv[near, 0] * d)])
         a, b = int(max(0, xm - half)), int(min(gx.shape[1] - 1, xm + half))
         if b <= a or not (0 <= y < gx.shape[0]):
             continue

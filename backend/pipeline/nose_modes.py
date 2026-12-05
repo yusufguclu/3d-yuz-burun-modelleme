@@ -62,6 +62,11 @@ def fit(verts: np.ndarray, modes: NoseModes, profiles: list, landmark_views: lis
     nose_set = {int(v): i for i, v in enumerate(modes.vertices)}
     eps = 1e-4
     report = {}
+    from . import nose_contour
+    from .nose_free import _jac_profile
+
+    use_edge = nose_contour.enabled()
+    edges = nose_contour.local_edges(flame.faces_np, modes.vertices, len(verts)) if use_edge else None
     for it in range(iters + 1):
         v = apply(verts, modes, alpha)
         rows, rhs = [], []
@@ -69,6 +74,19 @@ def fit(verts: np.ndarray, modes: NoseModes, profiles: list, landmark_views: lis
         for obs, cam, (y0, y1) in profiles:
             pv = cam.project(v[modes.vertices])
             img = obs.contour[(obs.contour[:, 1] >= y0) & (obs.contour[:, 1] <= y1) & ~obs.border]
+            if use_edge:   # siluet üçgen kenarında (nose_contour.py)
+                pv, J = _jac_profile(cam, v[modes.vertices])
+                ok, xm, a, b, s, k = nose_contour.rows(pv, edges, img[:, 1], obs.direction)
+                ga, gb = nose_contour.grads(J, a[ok], b[ok], s[ok], k[ok])
+                sc = obs.direction * cam.mm_per_px
+                r_mm = (img[ok, 0] - xm[ok]) * sc
+                prof_res.extend(r_mm.tolist())
+                if it < iters and ok.any():
+                    Ba, Bb = modes.basis[:, a[ok]], modes.basis[:, b[ok]]          # (K, m, 3)
+                    dx = np.einsum("mc,kmc->mk", ga, Ba) + np.einsum("mc,kmc->mk", gb, Bb)
+                    rows.extend(list(np.sqrt(W_PROFILE) * dx * sc))
+                    rhs.extend((np.sqrt(W_PROFILE) * r_mm).tolist())
+                continue
             for x, y in img:
                 near = np.flatnonzero(np.abs(pv[:, 1] - y) < row_tol_px)
                 if not len(near):

@@ -101,10 +101,11 @@ class ProfileObs:
     skin: np.ndarray | None = None  # (N,) bool: kontur noktası yüz teni (saç sınırı değil: perçem, sakal)
 
 
-def observe(view_id: str, rgb: np.ndarray) -> ProfileObs:
+def observe(view_id: str, rgb: np.ndarray, direction: int | None = None) -> ProfileObs:
+    """direction verilirse (kamerası bilinen görünüm) yüzün baktığı yön saç/ten dağılımından tahmin edilmez."""
     cat = categories(rgb)
     mask = person_mask(cat)
-    d = facing(cat)
+    d = direction if direction in (-1, 1) else facing(cat)
     fy = np.nonzero(cat == FACE_SKIN)[0]
     rows = (int(np.percentile(fy, 0.5)), int(np.percentile(fy, 99.5)))
     c = front_contour(mask, d)
@@ -208,7 +209,7 @@ ANCHOR_WEIGHT = 0.0   # burun ucu+kökü ICP sabitlemesi: ölçüldü, model bur
 def fit_profile_camera(obs: ProfileObs, verts: np.ndarray, faces: np.ndarray, nose_y_band: tuple[float, float],
                        face_y_band: tuple[float, float], tip_vid: int, nasion_vid: int, glabella_y: float,
                        f35: float = 26.0, yaw_prior: tuple[float, float] | None = None,
-                       yaws=None, pitches=None, iters: int = 20) -> ProfileCamera:
+                       yaws=None, pitches=None, iters: int = 20, wide: bool = False) -> ProfileCamera:
     """Profil kamerası: burun ucu + kökü ile başlangıç, sonra burun dışı konturda 2B benzerlik ICP'si.
 
     Hizalama bölgesi: kaş (glabella + 5 mm) ile burun bandı üstü (burun kökü) ve burun bandı altı ile
@@ -219,12 +220,18 @@ def fit_profile_camera(obs: ProfileObs, verts: np.ndarray, faces: np.ndarray, no
     Eğim ±10° (öncül σ 10°). Arama kabadan inceye (10° sonra 5°).
     """
     if yaws is None and pitches is None:
-        lo = 70 if yaw_prior else 60
+        lo = 50 if wide else (70 if yaw_prior else 60)
         coarse = fit_profile_camera(obs, verts, faces, nose_y_band, face_y_band, tip_vid, nasion_vid, glabella_y,
                                     f35, yaw_prior, range(lo, 106, 10), (-10, 0, 10), iters)
-        return fit_profile_camera(obs, verts, faces, nose_y_band, face_y_band, tip_vid, nasion_vid, glabella_y, f35,
+        fine = fit_profile_camera(obs, verts, faces, nose_y_band, face_y_band, tip_vid, nasion_vid, glabella_y, f35,
                                   yaw_prior, [coarse.yaw - 5, coarse.yaw, coarse.yaw + 5],
                                   sorted({max(-10, coarse.pitch - 5), coarse.pitch, min(10, coarse.pitch + 5)}), iters)
+        if not wide:
+            return fine
+        # geniş aramada bir kademe daha (2,5°): 5° adım yarım profilde burun bandına mm düzeyinde kayma katıyor
+        return fit_profile_camera(obs, verts, faces, nose_y_band, face_y_band, tip_vid, nasion_vid, glabella_y, f35,
+                                  yaw_prior, [fine.yaw - 2.5, fine.yaw, fine.yaw + 2.5],
+                                  sorted({max(-10, fine.pitch - 2.5), fine.pitch, min(10, fine.pitch + 2.5)}), iters)
     w, h = obs.wh
     f = f35 / 36.0 * max(w, h)
     c = np.array([w / 2, h / 2])
@@ -234,7 +241,10 @@ def fit_profile_camera(obs: ProfileObs, verts: np.ndarray, faces: np.ndarray, no
         # saç sınırı (perçem, sakal) ve ona HAIR_MARGIN_PX satırdan yakın ten noktaları hizalamaya katılmaz:
         # perçemin hemen altında alın görünmez, ten konturu saç sınırında kesilir
         hair_y = obs.contour[~obs.skin, 1]
-        near_hair = (np.abs(obs.contour[:, 1][:, None] - hair_y[None, :]) < HAIR_MARGIN_PX).any(1) if len(hair_y) else False
+        # saç yoksa (kel/kazınmış baş, şapka arka planla birleşmiş) boş maske; False skaler olunca
+        # ~False = -1 tamsayı olur ve bool dizisiyle &= çöker
+        near_hair = ((np.abs(obs.contour[:, 1][:, None] - hair_y[None, :]) < HAIR_MARGIN_PX).any(1) if len(hair_y)
+                     else np.zeros(len(obs.contour), bool))
         ok_pts &= obs.skin & ~near_hair
     allimg = obs.contour[ok_pts]
     yn0, yn1 = nose_y_band
