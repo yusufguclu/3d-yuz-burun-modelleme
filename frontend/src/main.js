@@ -59,6 +59,12 @@ const AESTHETICS = [
   { id: 'nasolabial_deg', label: 'Nazolabial açı', ideal: [90, 110], scale: [70, 135], unit: '°', digits: 1 },
   { id: 'nasofrontal_deg', label: 'Nazofrontal açı', ideal: [115, 135], scale: [100, 170], unit: '°', digits: 1 },
 ]
+// Ölçümler için iç kantüs (göz iç köşesi) çapaları. FLAME köşeleri, MediaPipe 133/362 noktalarının
+// landmark_mapping.json'daki üçgenlerine en yakın köşe (≤ 0,5 mm). Arka uç bunları göndermezse buradan gelir.
+const EXTRA_FLAME_ANCHORS = {
+  endocanthion_r: { vertex: 2518, offset_from_tip_mm: [-18.8, 29.0, -40.3] },
+  endocanthion_l: { vertex: 1369, offset_from_tip_mm: [17.5, 29.2, -39.1] },
+}
 const SCENARIO_KEY = 'burun3d.senaryolar'
 const MAX_SCENARIOS = 3
 
@@ -88,6 +94,44 @@ function normalizeCameras(cameras) {
     seen[slot] = (seen[slot] ?? 0) + 1
     return [key, { ...camera, _label: label(slot) + (seen[slot] > 1 ? ' ' + seen[slot] : '') }]
   }))
+}
+
+// /api/reconstruct yanıtından (ya da model.json'dan) kişiye özellik kanıtı: Teknik sekmesi ve video rozeti.
+// Alanlar arka uçta değişebilir; olmayan satır gösterilmez.
+function summarizeReconstruction(result) {
+  if (!result || typeof result !== 'object') return null
+  const metrics = result.metrics ?? {}
+  const views = Array.isArray(result.views) ? result.views : []
+  const rows = []
+  const photos = views.filter(view => view.kind === 'image').length
+  let videoFrames = views.filter(view => view.kind === 'frame').length
+  if (!videoFrames) videoFrames = views.filter(view => view.kind === 'video').reduce((sum, view) => sum + (view.frames?.length ?? 0), 0)
+  if (photos || videoFrames) {
+    rows.push({ label: 'Kullanılan girdi', value: [photos && `${photos} fotoğraf`, videoFrames && `${videoFrames} video karesi`].filter(Boolean).join(' + ') })
+  }
+  const nose = metrics.nose
+  if (nose && typeof nose === 'object') {
+    const profiles = Array.isArray(nose.profiles) ? nose.profiles : []
+    const used = profiles.filter(item => !item.skip)
+    const contours = used.filter(item => item.kind === 'kenar').length
+    const silhouettes = used.length - contours
+    const sources = [silhouettes && `${silhouettes} profil silueti`, contours && `${contours} çapraz kontur`].filter(Boolean).join(', ')
+    rows.push({
+      label: 'Burun ince ayarı',
+      value: nose.applied ? 'Uygulandı' : 'Uygulanmadı',
+      ok: Boolean(nose.applied),
+      note: nose.applied ? (sources ? `Kaynak: ${sources}.` : '') : (typeof nose.reason === 'string' ? nose.reason : ''),
+    })
+    const skipped = profiles.filter(item => item.skip).length
+    if (skipped) rows.push({ label: 'Atlanan görünüm', value: String(skipped), note: 'Kadraj dışı ya da hizalaması zayıf görünümler burun ayarına katılmadı.' })
+  }
+  const scale = metrics.fit?.scale ?? metrics.scale
+  const factor = typeof scale === 'number' ? scale : scale?.scale
+  if (Number.isFinite(factor)) {
+    const source = typeof scale === 'object' ? [scale.source, scale.method, scale.by].find(value => typeof value === 'string') : null
+    rows.push({ label: 'Ölçek', value: (source ? source + ' · ' : '') + '×' + factor.toFixed(3).replace('.', ',') })
+  }
+  return { rows, videoFrames }
 }
 
 function warningsList(warnings) {
@@ -139,6 +183,8 @@ Alpine.data('app', () => ({
   uploadError: '',
   generating: false,
   progressLabel: '',
+  lightMode: 'studio',
+  reconstruction: null,
   modelWarnings: [],
   modelId: null,
   geometrySource: null,
@@ -198,8 +244,10 @@ Alpine.data('app', () => ({
   pickerAnchorNames: [],
 
   get unplacedCount() { return this.photos.filter(photo => !photo.slot).length },
+  // Ön yuvada yüzü bulunan en az bir fotoğraf olmalı: arka uç ön fotoğrafta yüz yoksa modeli kuramaz.
+  get hasUsableFront() { return this.photos.some(photo => photo.slot === 'front' && photo.faceFound) },
   get photosReady() {
-    return this.photos.length >= MIN_PHOTOS && !this.unplacedCount && this.photos.some(photo => photo.slot === 'front')
+    return this.photos.length >= MIN_PHOTOS && !this.unplacedCount && this.hasUsableFront
   },
   get canGenerate() {
     return !this.generating && !this.checking && !this.unplacedCount && (this.photosReady || Boolean(this.video))
@@ -217,6 +265,7 @@ Alpine.data('app', () => ({
     if (this.video && !this.photosReady) return ''
     if (this.photos.length < MIN_PHOTOS) return `En az ${MIN_PHOTOS} fotoğraf gerekli, şu an ${this.photos.length}.`
     if (!this.photos.some(photo => photo.slot === 'front')) return 'Bir ön fotoğraf ekleyin.'
+    if (!this.hasUsableFront) return 'Ön fotoğrafta yüz bulunamadı; yüzün net göründüğü bir ön fotoğraf ekleyin.'
     const missing = ANGLES.filter(angle => angle.core && !this.photos.some(photo => photo.slot === angle.id))
     return missing.length ? `${missing.map(angle => angle.label).join(' ve ')} fotoğrafı da eklenirse burun daha doğru çıkar.` : ''
   },
@@ -367,7 +416,8 @@ Alpine.data('app', () => ({
         const warnings = warningsList(guess.warnings)
         if (warning) warnings.push(warning)
         const guessedSlot = ANGLE_IDS.includes(guess.slot) ? guess.slot : null
-        return { id: this.nextUploadId++, file, video, url, warnings, guessedSlot, slot: guessedSlot ?? '' }
+        const faceFound = guess.face_found !== false
+        return { id: this.nextUploadId++, file, video, url, warnings, guessedSlot, slot: guessedSlot ?? '', faceFound }
       }))
       for (const [index, result] of results.entries()) {
         if (result.status === 'rejected') {
@@ -453,6 +503,7 @@ Alpine.data('app', () => ({
       if (result?.model_json_url && !metadata) this.modelWarnings.push('Model ölçümleri okunamadı. Varsayılan çapalar kullanılabilir.')
       this.modelId = result?.model_id ?? null
       this.geometrySource = result?.geometry_source ?? metadata?.geometry_source ?? null
+      this.reconstruction = summarizeReconstruction(result ?? metadata)
       if (this.geometrySource && this.geometrySource !== 'fit') {
         this.modelWarnings.push('Bu modelin şekli ortalama şablondan geliyor; kişiye özel yüz oturtma çalışmadı. Doku kişiye ait, burun şekli değil.')
       }
@@ -482,6 +533,7 @@ Alpine.data('app', () => ({
     this.modelWarnings = []
     this.modelId = null
     this.geometrySource = null
+    this.reconstruction = null
     this.exportModelId = ''
     this.paftaModelId = null
     this.deleteNotice = ''
@@ -512,7 +564,7 @@ Alpine.data('app', () => ({
         loadOptionalJson('/nose_mask.json'),
         loadOptionalJson('/flame_anchors.json'),
       ])
-      flameAnchors = anchors
+      flameAnchors = { ...(anchors ?? {}), anchors: { ...EXTRA_FLAME_ANCHORS, ...(anchors?.anchors ?? {}) } }
       if (isVertexMap(map)) {
         staticVertexMap = map
       } else if (map !== null) {
@@ -861,6 +913,10 @@ Alpine.data('app', () => ({
     this.layout = viewer.layout
   },
 
+  toggleLightMode() {
+    this.lightMode = viewer.setLightMode(this.lightMode === 'photo' ? 'studio' : 'photo')
+  },
+
   toggleDifferenceMap() {
     this.differenceMapOn = viewer.setDifferenceMap(!this.differenceMapOn)
   },
@@ -981,6 +1037,8 @@ Alpine.data('app', () => ({
       this.closePhotoComparison()
       this.photoSlot = ''
       this.photoCameras = {}
+      this.reconstruction = null
+      this.geometrySource = null
       this.info = { ...viewer.info(), name: file.name }
       this.exportModelId = file.name.replace(/\.[^.]+$/, '')
       this.paftaModelId = null

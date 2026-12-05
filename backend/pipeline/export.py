@@ -127,7 +127,7 @@ def export_textured_model(
     stage_times: dict[str, float] | None = None,
     roughness: float = 0.85,
     metallic: float = 0.0,
-    jpeg_quality: int = 92,
+    jpeg_quality: int = 95,
 ) -> dict[str, Path]:
     """Dokulu GLB, OBJ+MTL+PNG ve model.json dosyalarını `out_dir` altına yazar."""
     out_dir.mkdir(parents=True, exist_ok=True)

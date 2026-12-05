@@ -69,7 +69,10 @@ function drawFrames(ctx, before, after, target) {
   }
 }
 
-function drawMeasurements(ctx, x, y, width, values) {
+function drawMeasurements(ctx, x, y, width, height, values) {
+  // Satır aralığı panele sığacak şekilde daralır (ölçüm sayısı arttıkça).
+  const step = Math.min(51, Math.floor((height - 151 - 26) / Math.max(1, MEASUREMENTS.length - 1)))
+  const size = step < 51 ? 24 : 26
   const columns = [x + 24, x + width * 0.53, x + width * 0.70, x + width * 0.86]
   text(ctx, 'Ölçümler', columns[0], y + 45, { size: 34, weight: 700 })
   ctx.fillStyle = LIGHT
@@ -78,17 +81,17 @@ function drawMeasurements(ctx, x, y, width, values) {
     text(ctx, label, columns[index], y + 100, { size: 26, weight: 700, color: SECONDARY })
   }
   for (const [index, { id, label, unit, digits }] of MEASUREMENTS.entries()) {
-    const line = y + 151 + index * 51
+    const line = y + 151 + index * step
     const before = values.before[id]
     const after = values.after[id]
     const difference = Number.isFinite(before) && Number.isFinite(after) ? after - before : null
-    text(ctx, label, columns[0], line, { size: 26, maxWidth: columns[1] - columns[0] - 14 })
-    text(ctx, formatMeasurement(before, unit, false, digits), columns[1], line, { size: 26 })
-    text(ctx, formatMeasurement(after, unit, false, digits), columns[2], line, { size: 26 })
+    text(ctx, label, columns[0], line, { size, maxWidth: columns[1] - columns[0] - 14 })
+    text(ctx, formatMeasurement(before, unit, false, digits), columns[1], line, { size })
+    text(ctx, formatMeasurement(after, unit, false, digits), columns[2], line, { size })
     text(ctx, formatMeasurement(difference, unit, true, digits), columns[3], line,
-      { size: 26, weight: 700, color: hasDisplayedDifference(difference, digits) ? ACCENT : SECONDARY })
+      { size, weight: 700, color: hasDisplayedDifference(difference, digits) ? ACCENT : SECONDARY })
     ctx.fillStyle = BORDER
-    ctx.fillRect(x + 24, line + 16, width - 48, 1)
+    ctx.fillRect(x + 24, line + Math.round(step * 0.32), width - 48, 1)
   }
 }
 
@@ -122,7 +125,7 @@ export function createPafta({ modelId, before, after, target, changes, measureme
     text(ctx, formatMeasurement(value, unit, true), MARGIN + changesWidth - 24, line,
       { size: 26, align: 'right', weight: 700, color: ACCENT })
   }
-  drawMeasurements(ctx, measureX, bottomY, measureWidth, measurements)
+  drawMeasurements(ctx, measureX, bottomY, measureWidth, 494, measurements)
   text(ctx, 'Bu bir simülasyondur, cerrahi sonuç garantisi değildir.', WIDTH / 2, HEIGHT - 83,
     { size: 28, color: SECONDARY, align: 'center' })
   return canvas
