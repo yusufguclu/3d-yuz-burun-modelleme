@@ -296,7 +296,7 @@ Bir kapı tutmazsa yeni işe geçilmez; herkes o kapıya döner. Main'de her saa
 
 ## 12. Gizlilik (A için pratik kurallar)
 
-- Test ve gönüllü fotoğrafları **hiçbir AI asistanına (Claude dahil), buluta ve repoya girmez.** Claude ile hata ayıklarken yalnız **sayısal çıktı ve log** paylaşılır; debug görsellerine yalnız biz bakarız.
+- Test ve gönüllü fotoğrafları **hiçbir AI asistanına, buluta ve repoya girmez.** Kodlama asistanıyla hata ayıklarken yalnız **sayısal çıktı ve log** paylaşılır; debug görsellerine yalnız biz bakarız.
 - Fotoğraflar `data/`, çıktılar `outputs/` altında (gitignore'da). Debug görselleri de bu klasörlerde tutulur.
 - Sunucu test günü yalnız 127.0.0.1.
 
