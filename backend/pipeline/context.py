@@ -14,9 +14,15 @@ class View:
     index: int
     filename: str                    # istemcinin verdiği ad: YALNIZ gösterim için, yol kurmada kullanılmaz
     path: Path                       # sunucudaki güvenli yol (workspace/uploads/{id}/NN.ext)
-    kind: str                        # "image" | "video"
+    kind: str                        # "image" | "video" | "frame" (videodan seçilmiş kare)
     slot: str | None = None          # front, right45, left45, right90, left90, video
-    slot_source: str | None = None   # "manual" | "auto"
+    slot_source: str | None = None   # "manual" | "auto" | "video"
+    # Yalnız kind == "frame": hangi videodan, kaçıncı saniye, hangi işe yarar.
+    parent_index: int | None = None
+    frame_t: float | None = None
+    # Yönlendirme ipucu (PLAN 9. bölüm Faz 2): "landmarks" (A oturtma), "silhouette" (A siluet,
+    # |yaw| ≥ 60 ya da yüzsüz profil adayı), "texture" (B doku, 15 ≤ |yaw| < 60). A/B isterse yok sayar.
+    roles: list[str] = field(default_factory=list)
     image: np.ndarray | None = None  # RGB uint8, EXIF düzeltilmiş, tam çözünürlük (yalnız fotoğraf)
     yaw: float | None = None
     pitch: float | None = None
@@ -24,7 +30,7 @@ class View:
     landmarks: np.ndarray | None = None  # (478, 3), yüz noktaları (normalize)
     transform: np.ndarray | None = None  # (4, 4) MediaPipe yüz dönüşüm matrisi
     qc: dict = field(default_factory=dict)     # qc.analyze_image / analyze_video çıktısı
-    frames: list[dict] = field(default_factory=list)  # video: seçilen kareler (t, yaw, bucket)
+    frames: list[dict] = field(default_factory=list)  # video: seçilen karelerin özeti (görüntüler ayrı "frame" View'larında)
 
 
 @dataclass

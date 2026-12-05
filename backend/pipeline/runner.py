@@ -46,16 +46,51 @@ class StageTimer:
             self.times[name] = round((time.perf_counter() - t0) * 1000.0, 1)
 
 
+def _frame_views(video: View, selected: list[dict], start: int) -> list[View]:
+    """analyze_video(keep_images=True) seçimlerinden "frame" View'ları üretir."""
+    out: list[View] = []
+    for k, e in enumerate(selected):
+        img = e.get("_image")
+        if img is None:
+            continue
+        face = e.get("_face")
+        yaw = e.get("yaw")
+        fv = View(index=start + k, filename=f"{video.filename} @ {e['t']:.1f} sn", path=video.path,
+                  kind="frame", image=img, yaw=yaw, parent_index=video.index, frame_t=e["t"],
+                  slot_source="video")
+        fv.qc = {"face_found": face is not None, "yaw": yaw, "width": int(img.shape[1]),
+                 "height": int(img.shape[0]), "sharpness": e.get("sharpness"), "warnings": []}
+        if face is not None:
+            fv.landmarks, fv.transform, fv.pitch, fv.roll = face.landmarks, face.transform, face.pitch, face.roll
+            fv.slot = qc.slot_from_yaw(yaw)[0]
+            fv.roles.append("landmarks")
+            if abs(yaw) >= config.YAW_DIAGONAL_MAX:
+                fv.roles.append("silhouette")
+            elif abs(yaw) >= config.YAW_FRONT_MAX:
+                fv.roles.append("texture")
+        else:  # yüzsüz profil adayı
+            fv.slot = f"{e['side']}90"
+            fv.roles.append("silhouette")
+        out.append(fv)
+    return out
+
+
 def _public_view(v: View) -> dict:
     q = {k: val for k, val in v.qc.items() if not k.startswith("_")}
-    return {
+    d = {
         "index": v.index, "filename": v.filename, "kind": v.kind,
         "slot": v.slot, "slot_label": config.SLOT_LABELS_TR.get(v.slot or "", None),
         "slot_source": v.slot_source, "yaw": q.get("yaw"),
         "width": q.get("width"), "height": q.get("height"),
         "face_found": q.get("face_found"), "warnings": q.get("warnings", []),
-        "frames": v.frames,
+        "roles": v.roles,
     }
+    if v.kind == "video":
+        d["frames"] = v.frames
+        d["video"] = {k: q.get(k) for k in ("sampled", "with_face", "yaw_min", "yaw_max", "profile_candidates")}
+    if v.kind == "frame":
+        d["parent_index"], d["t"] = v.parent_index, v.frame_t
+    return d
 
 
 def run(views: list[View], ctx: Context) -> dict:
@@ -84,6 +119,7 @@ def run(views: list[View], ctx: Context) -> dict:
             if not detector:
                 ctx.warnings.append(qc.warn(
                     "qc_unavailable", "Yüz kontrolü şu an çalışmıyor; fotoğraflar kontrol edilmeden kullanıldı."))
+            frame_views: list[View] = []
             for v in views:
                 if v.kind == "image":
                     res = qc.analyze_image(v.image, slot_hint=v.slot)
@@ -95,24 +131,32 @@ def run(views: list[View], ctx: Context) -> dict:
                         v.pitch, v.roll = face.pitch, face.roll
                     if v.slot is None and res.get("slot_guess"):
                         v.slot, v.slot_source = res["slot_guess"], "auto"
+                    v.roles = (["landmarks"] if res.get("face_found") else []) + ["texture"]
+                    if v.slot in ("right90", "left90"):
+                        v.roles.append("silhouette")
                 elif v.kind == "video":
                     v.slot, v.slot_source = "video", v.slot_source or "auto"
                     if ctx.safe_mode:
                         v.qc = {"skipped": "safe_mode"}
                         continue
                     try:
-                        res = qc.analyze_video(v.path)
-                        v.qc = {k: val for k, val in res.items() if k != "selected"}
-                        v.frames = res.get("selected", [])
+                        res = qc.analyze_video(v.path, keep_images=True)
+                        selected = res.pop("selected", [])
+                        v.qc = res
+                        v.frames = [{k: val for k, val in e.items() if not k.startswith("_")} for e in selected]
+                        frame_views.extend(_frame_views(v, selected, start=len(views) + len(frame_views)))
                     except Exception as exc:
                         log.warning("video %d okunamadı: %s", v.index, exc)
                         ctx.warnings.append(qc.warn(
                             "video_unreadable", f"“{v.filename}” videosu okunamadı; video olmadan devam edildi."))
+            views.extend(frame_views)  # seçilen video kareleri A ve B'ye fotoğraf gibi gider
+            ctx.debug["video_frames"] = len(frame_views)
 
             if detector:
-                fronts = [v for v in views if v.kind == "image" and v.slot == "front" and v.qc.get("face_found")]
+                # Ön fotoğraf yoksa videonun yüzlü ön karesi de yeter (yalnız video gelen set için).
+                fronts = [v for v in views if v.kind in ("image", "frame") and v.slot == "front" and v.qc.get("face_found")]
                 if not fronts:
-                    any_face = any(v.qc.get("face_found") for v in views if v.kind == "image")
+                    any_face = any(v.qc.get("face_found") for v in views if v.kind in ("image", "frame"))
                     raise BlockingError(
                         "Karşıdan çekilmiş ön fotoğraf bulunamadı. Kameraya tam karşıdan baktığınız bir "
                         "fotoğraf ekleyin ya da ön fotoğrafı elle “Ön” yerine koyun." if any_face else
@@ -128,8 +172,9 @@ def run(views: list[View], ctx: Context) -> dict:
                             "slot_duplicate",
                             f"{n} fotoğraf aynı açıda görünüyor ({config.SLOT_LABELS_TR[slot]}). "
                             "Gerekirse yuvaları elle düzeltin."))
+                frame_slots = {v.slot for v in views if v.kind == "frame" and v.qc.get("face_found")}
                 for slot in ("right45", "left45"):
-                    if slot not in seen:
+                    if slot not in seen and slot not in frame_slots:
                         ctx.warnings.append(qc.warn(
                             f"missing_{slot}", f"{config.SLOT_LABELS_TR[slot]} fotoğrafı yok; burun derinliği daha az doğru olabilir."))
 

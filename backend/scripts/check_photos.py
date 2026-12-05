@@ -36,8 +36,10 @@ def main(args: list[str]) -> int:
                 ms = (time.perf_counter() - t0) * 1000
                 print(f"{p.name[:32]:32} video  {r['width']}x{r['height']:<5} "
                       f"yaw[{r.get('yaw_min')}..{r.get('yaw_max')}] kare {r['sampled']} yüzlü {r['with_face']} "
-                      f"seçilen {len(r['selected'])} {ms:6.0f}  {[w['code'] for w in r['warnings']]}")
-                print("    kare başına yaw:", r["yaws"])
+                      f"seçilen {len(r['selected'])} (profil adayı {r['profile_candidates']}) {ms:6.0f}  "
+                      f"{[w['code'] for w in r['warnings']]}")
+                print("    kare başına yaw (yüz bulunanlar):", r["yaws"])
+                print("    seçilen kovalar:", [(e["bucket"], e["yaw"], e["sharpness"]) for e in r["selected"]])
                 continue
             rgb = io.load_image(p)
             r = qc.analyze_image(rgb)

@@ -75,8 +75,12 @@ def iter_video_frames(
     - `fps` ile kare atlanır (hız), `max_side` ile küçültülür.
     - HEVC .MOV için OpenCV değil ffmpeg kullanılır (PLAN 9. bölüm tuzakları).
     """
+    import logging
+
     import imageio_ffmpeg
 
+    # Dikey/küçültülmüş videoda imageio-ffmpeg "frame size ... different" logu basar; beklenen durum.
+    logging.getLogger("imageio_ffmpeg").setLevel(logging.ERROR)
     vf = (
         f"fps={fps},"
         f"scale='if(gt(iw,ih),min({max_side},iw),-2)':'if(gt(iw,ih),-2,min({max_side},ih))'"

@@ -172,16 +172,26 @@ YAW_BUCKET_DEG = 15.0
 YAW_BUCKET_LIMIT = 75.0
 
 
-def analyze_video(path, fps: float = 3.0, max_frames: int = 120) -> dict:
+# Yüz bulunamayan kare, son görülen |yaw| bu değerin üstündeyse "profil adayı" sayılır
+# (MediaPipe tam profilde yüzü sık kaçırır; A'nın siluet için bu karelere ihtiyacı var).
+PROFILE_CANDIDATE_MIN_YAW = 50.0
+
+
+def analyze_video(path, fps: float = 3.0, max_frames: int = 120, keep_images: bool = False) -> dict:
     """Videodan kare örnekler; kare başına yaw ve 15°'lik kovalarda en keskin kareleri seçer.
 
-    Dönen `selected` listesi: [{"t": sn, "yaw": derece, "bucket": merkez, "sharpness": skor}].
-    Kareler bellekte tutulmaz; pipeline aynı zamanlarla yeniden okur (TODO Faz 1).
+    `selected`: [{"t", "yaw", "bucket", "side", "face", "sharpness"}], yaw'a göre sıralı.
+      - Yüzlü kareler: −75…+75° arası 15°'lik kovalarda en keskin kare (Laplace, yüz bölgesi).
+      - Profil adayları: yüz bulunamayan ama hemen öncesinde |yaw| ≥ 50° olan kareler; her
+        taraf için en keskini, `face: False`, `bucket: ±90`, taraf son görülen yaw'ın işaretinden.
+    `keep_images=True` ise her seçilen girişte `_image` (RGB, uzun kenar ≤ 1280) ve yüzlülerde
+    `_face` bulunur; bunlar JSON'a girmez, çağıran çıkarır.
     """
     out: dict = {"sampled": 0, "with_face": 0, "yaws": [], "selected": [], "warnings": [],
                  "width": None, "height": None}
-    best: dict[int, dict] = {}
+    best: dict = {}
     detector_ok = True
+    last_yaw: float | None = None
     for t, frame in iter_video_frames(path, fps=fps, max_frames=max_frames):
         out["sampled"] += 1
         out["height"], out["width"] = int(frame.shape[0]), int(frame.shape[1])
@@ -194,8 +204,18 @@ def analyze_video(path, fps: float = 3.0, max_frames: int = 120) -> dict:
             out["warnings"].append(warn("qc_unavailable", "Yüz kontrolü şu an çalışmıyor; video kontrol edilmeden kullanılacak."))
             continue
         if not faces or faces[0].yaw is None:
+            if last_yaw is not None and abs(last_yaw) >= PROFILE_CANDIDATE_MIN_YAW:
+                side = "right" if last_yaw > 0 else "left"
+                key = ("profile", side)
+                sharp = _blur_score(frame)  # yüz bölgesi yok: tüm kare
+                if key not in best or sharp > best[key]["sharpness"]:
+                    best[key] = {"t": round(t, 2), "yaw": None, "bucket": 90.0 if side == "right" else -90.0,
+                                 "side": side, "face": False, "sharpness": round(sharp, 1)}
+                    if keep_images:
+                        best[key]["_image"] = frame.copy()
             continue
         f = faces[0]
+        last_yaw = f.yaw
         out["with_face"] += 1
         out["yaws"].append(round(f.yaw, 1))
         if abs(f.yaw) > YAW_BUCKET_LIMIT + YAW_BUCKET_DEG / 2:
@@ -204,8 +224,13 @@ def analyze_video(path, fps: float = 3.0, max_frames: int = 120) -> dict:
         sharp = _blur_score(_face_crop(frame, f))
         if b not in best or sharp > best[b]["sharpness"]:
             best[b] = {"t": round(t, 2), "yaw": round(f.yaw, 1), "bucket": b * YAW_BUCKET_DEG,
-                       "sharpness": round(sharp, 1)}
-    out["selected"] = [best[k] for k in sorted(best)]
+                       "side": "front" if b == 0 else ("right" if b > 0 else "left"),
+                       "face": True, "sharpness": round(sharp, 1)}
+            if keep_images:
+                best[b]["_image"] = frame.copy()
+                best[b]["_face"] = f
+    out["selected"] = sorted(best.values(), key=lambda e: e["bucket"])
+    out["profile_candidates"] = sum(1 for e in out["selected"] if not e["face"])
     if out["yaws"]:
         out["yaw_min"], out["yaw_max"] = min(out["yaws"]), max(out["yaws"])
     if detector_ok and out["sampled"] and not out["with_face"]:

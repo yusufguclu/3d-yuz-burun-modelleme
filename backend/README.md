@@ -72,6 +72,24 @@ Yuva kimlikleri: `front`, `right45`, `left45`, `right90`, `left90`, `video`.
 - Model şimdilik A'nın `assets/flame_base.glb` dosyası; o yoksa `outputs/{id}/` içine üretilen yer tutucu kafa
   (metre, Y yukarı, +Z yüz yönü). Yüklenen ham dosyalar istek bitince silinir; sunucu açılışında da temizlik yapılır.
 
+## Video kareleri
+
+`/api/reconstruct` videoyu saniyede 3 kare örnekler (uzun kenar ≤ 1280), her karede yaw bulur ve
+15°'lik kovalarda (−75…+75°) en keskin kareyi seçer (Laplace varyansı, yüz bölgesi). MediaPipe'ın yüzü
+kaçırdığı ama hemen öncesinde |yaw| ≥ 50° olan kareler **profil adayı** olur (taraf başına en keskini,
+`face: false`). Seçilen her kare akışa `kind: "frame"` görünümü olarak eklenir (`parent_index`, `t`,
+yaw'dan yuva) ve `roles` ile yönlendirilir:
+
+| Kare | roles |
+| --- | --- |
+| |yaw| < 15° | `landmarks` |
+| 15° ≤ |yaw| < 60° | `landmarks`, `texture` (B) |
+| |yaw| ≥ 60° | `landmarks`, `silhouette` (A) |
+| Yüzsüz profil adayı | `silhouette` |
+
+Fotoğraflar: `landmarks` (yüz varsa) + `texture`; profil yuvasındakiler ayrıca `silhouette`.
+Güvenli modda video kullanılmaz. Ön fotoğraf yoksa videonun yüzlü ön karesi 422 engelini kaldırır.
+
 ## A ve B için giriş noktaları
 
 | Dosya | Sahibi | Fonksiyon |
