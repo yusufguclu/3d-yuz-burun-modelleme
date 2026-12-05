@@ -1,0 +1,310 @@
+# Kişi A (Tuna) — Geometri çalışma dosyası
+
+Bu dosya A'nın tek çalışma kaynağıdır: PLAN.md'den A'yı ilgilendiren her şey ve diğer kişilerin işlerinden bize dokunan kısımlar burada. Plan değişirse yalnız ilgili bölüm buraya taşınır.
+
+Son güncelleme: 2026-12-05 ~17:45 (Adım 0 dosyaları üretildi, PR bekliyor)
+
+---
+
+## 1. Rol ve sorumluluk
+
+A, fotoğraflardan **kişiye özgü FLAME kafasını gerçek ölçekte (metre)** çıkarır; profil siluetini ve ±45° burun konturunu çıkarıp **burnu bunlara oturtur**.
+
+| Puan maddesi | Puan | A'nın katkısı |
+| --- | --- | --- |
+| A1 Genel benzerlik | 8 | Çok açılı oturtma (B ile birlikte; doku B'de) |
+| A3 Profilde burun | 8 | Burun modları + profil siluetiyle burun düzeltme — **tamamen A** |
+| A4 Önden ve alttan burun | 8 | Kanat genişliği, orta hat (doku B'de) |
+| A5 Bütünlük | 8 | Sınırlı/düzgün düzeltme, boyun deliği, sivri/çatlak kontrolü — **tamamen A** |
+| Video bonusu (+5) | | Videonun en çok dönmüş kareleri profil kaynağı (D kareleri seçer) |
+
+Test günü görevi: **yedek GPU'lu makine ve hata ayıklama.** Ana makinede bir yüz hata verirse aynı sürümle bizim makinede çalıştırılır.
+
+D işini bitirince siluet ve ±45° konturda bize katılır.
+
+---
+
+## 2. Durum (ne bitti, ne eksik)
+
+- [x] FLAME 2023 Open indirildi, lisans CC-BY-4.0 (`assets/flame/`, repoya girmez)
+- [x] `flame_base.obj` / `flame_base.glb` (β = 0, UV'siz) main'de
+- [x] Python ortamı (`.venv`, 3.11.9) kuruldu ve doğrulandı → `backend/requirements.txt`
+- [x] chumpy riski yok: `export_flame_base.py` içindeki `_Unpickler` stub'ı yeterli
+- [x] **UV'li şablon** — `--uv hybrid`: yüz+burun tek ada (LSCM), geri kalan xatlas → `flame_base.glb/.obj`, `flame_uv.json`
+- [x] **`nose_mask.json`** — 379 köşe, 6 mm kenar geçişi, ayna eşi
+- [x] **Genişletilmiş MediaPipe → FLAME eşlemesi** — 202 nokta, 110'u burunda (`landmark_mapping.json`)
+- [x] `face_landmarker.task` ve `canonical_face_model.obj` → `assets/mediapipe/` (repoya girmez)
+- [x] FLAME sitesindeki resmi UV ("FLAME texture space") **yalnız ticari olmayan kullanım** → kullanılmıyor, hybrid UV kalıcı
+- [x] `FLAME_masks` ve `mediapipe_landmark_embedding` lisansı kontrol edildi: indirme sayfasında **lisans belirtilmemiş**; model lisansındaki CC-BY yalnız FLAME 2023 Open için. Karar: `assets/README.md`'de "ticari izin belirsiz" olarak işaretlendi (rapor 10.3). D'nin README lisans tablosuna da girmeli.
+- [ ] (İsteğe bağlı, Faz 3 vakit kalırsa) Tamamen temiz lisans için: burun maskesini geometriden seç, eşlemeyi elle seçilmiş ~10 çapa + kanonik ağ bükmesiyle üret (~30–45 dk)
+- [ ] Adım 0 dosyalarının main'e PR'ı; B ve C'ye haber
+
+Adım 0 çıktılarının ayrıntısı: `assets/README.md`.
+
+---
+
+## 3. Ortam ve makine
+
+- **Makine:** RTX 3060 Laptop, 6 GB VRAM, Windows 11. torch CUDA çalışıyor.
+- **venv:** `.venv` (Python 3.11.9). `py` komutu varsayılan olarak **3.14** açar; venv için `py -3.11` kullan.
+- **Kurulum (yeni makine / yedek):**
+  ```powershell
+  py -3.11 -m venv .venv
+  .venv\Scripts\python -m pip install -r backend/requirements.txt --extra-index-url https://download.pytorch.org/whl/cu128
+  ```
+- **Önemli sürüm notları:**
+  - `mediapipe 1.3.0` → **`mp.solutions` YOK.** Yalnız Tasks API: `mediapipe.tasks.python.vision.FaceLandmarker` + `face_landmarker.task` dosyası. İnternetteki `face_mesh` örnekleri çalışmaz.
+  - `opencv-python` kurma; mediapipe `opencv-contrib-python` getiriyor (aynı `cv2`).
+  - Konsolda Türkçe karakter hatası (cp1252): `PYTHONUTF8=1` ayarla ya da betikte `sys.stdout.reconfigure(encoding="utf-8")`.
+  - ffmpeg sistemde yok, gerekmiyor: `imageio_ffmpeg.get_ffmpeg_exe()`.
+- Paketler: torch 2.11+cu128, numpy 2.4.6, scipy 1.17, mediapipe 1.3, opencv-contrib 5.1, open3d 0.20, trimesh 5.2, xatlas 0.0.11, pillow 13, pillow-heif 1.9.
+
+---
+
+## 4. FLAME paketi — doğrulanmış bilgiler
+
+Dosyalar (`assets/flame/`, gitignore'da):
+
+| Dosya | İçerik |
+| --- | --- |
+| `flame2023_Open.pkl` | `v_template (5023,3)`, `f (9976,3)`, `shapedirs (5023,3,400)`, `posedirs (5023,3,36)`, `J_regressor` (sparse), `J (5,3)`, `weights (5023,5)`, `kintree_table (2,5)` |
+| `FLAME_masks.pkl` | 14 bölge (köşe indeksleri): face 1787, **nose 379**, lips 254, forehead 133, scalp 489, neck 253, boundary 114, left/right_eyeball 546, left/right_ear 588, eye_region 751, left/right_eye_region 287 |
+| `mediapipe_landmark_embedding.npz` | `lmk_face_idx (105,)`, `lmk_b_coords (105,3)`, `landmark_indices (105,)` — 105 MediaPipe noktası → FLAME üçgen + barisentrik |
+
+- **shapedirs bölünmesi:** sütun **0–299 şekil (β)**, **300–399 ifade (ψ)** (metadata: `expr_components: last_100`, `n_expr: 100`, kaynak SUPR_head).
+- **UV yok** (pkl'de `vt/ft` alanı yok) → kendi UV'miz (`--uv hybrid`).
+  - Saf xatlas burnu 13–17 adaya bölüyordu (burun deliği içi yüzünden) → kullanılmıyor.
+  - Hybrid: `face` maskesi (burun dış yüzeyi dahil, delik içi hariç) tek ada, LSCM; 4 sınır döngüsü (dış, ağız, 2 göz), cinsi 0.
+  - 2048 atlasta texel/mm (medyan): yüz 6,8, dış burun 4,9 (yanlarda %5'lik dilim 2,7), geri kalan 2,5. Yüz adası atlasın %50'si.
+  - GLB 6384 köşe; `_FLAME_INDEX` özniteliği → FLAME köşesi. Three.js GLTFLoader ile açıldığı doğrulandı.
+- **Resmi eşlemenin burun kapsamı zayıftı:** 105 noktadan yalnız 8'i burun maskesine değiyor (4, 5, 6, 129, 168, 195, 197, 358). 2, 97, 98, 326, 327 (subnazale, kanat tabanı) eşlemede var ama maskenin hemen dışında.
+- **Genişletilmiş eşleme:** kanonik ağ → FLAME benzerlik dönüşümü (çapa hatası ort. 2,9 mm) + ince plaka RBF bükmesi → yüzeye izdüşüm. Leave-one-out (13 resmi burun noktası): **ort. 0,77 mm, maks. 2,48 mm**. 97 burun noktası eklendi. `is_nose` = üçgeni maskeye değen + {2, 97, 98, 99, 326, 327, 328, 240, 460}.
+- Sınırlayıcı kutu (m): min [−0.110, −0.187, −0.153], max [0.108, 0.132, 0.075]. Boyut ≈ 0.218 × 0.319 × 0.228 m.
+- Mesh kapalı değil (boyun ve göz delikleri) → A5'te boyun kapatılacak.
+- Eklemler 5 tane (global, neck, jaw, eye_l, eye_r); poz şimdilik sıfır.
+
+---
+
+## 5. Ortak sözleşmeler (herkesin uyduğu kurallar)
+
+- **Birim:** dosya ve sahne **metre**; kaydırıcı/ölçüm/değişiklik JSON'u mm ve derece. C araçlarda mm × 0.001 uygular.
+- **Eksenler:** **Y yukarı, Z ileri** (yüzün baktığı yön), X yanal; **+X kişinin solu** (assets/README.md'de yazılı). Herkes buna uyar.
+- **Sabit topoloji:** FLAME köşe numaraları değişmez. Çapa noktaları bölünmemiş şablonda köşe numarasıyla seçilir; **koordinatları model.json'da biz veririz.** GLB UV dikişlerinde köşeleri çoğaltır → araçlar/ölçümler köşe numarasıyla değil koordinatla çalışır.
+- **"Model" dosyası** her zaman düzenlenmemiş orijinal.
+- **Kanonik poz:** baş dik, yüz +Z; mesh ve kameralar bu çerçevede B'ye gider.
+
+---
+
+## 6. Diğer kişilerle arayüzler (bizi ilgilendirenler)
+
+### 6.1 Bizden çıkanlar
+
+| Çıktı | Kime | İçerik / biçim | Ne zaman |
+| --- | --- | --- | --- |
+| `assets/flame_base.glb` (UV'li) | B, C | β = 0, metre, UV'li; C görüntüleyicide, B UV önbelleğinde kullanır | Adım 0 (hemen) |
+| UV verisi (`vt`, `ft`) | B | B'nin texel → üçgen + barisentrik tablosu buna bağlı | Adım 0 |
+| `nose_mask.json` | B, C | Burun köşeleri + kenarda 0'a düşen ağırlık | Adım 0 |
+| Nokta eşlemesi | D (landmarks), biz | MediaPipe id → FLAME üçgen + barisentrik | Adım 0 |
+| Kişiye özgü mesh | B | `vertices (5023,3)` metre, kanonik çerçeve, `faces` | G1 |
+| Kameralar | B, C | Görünüm başına R, t, f_px, cx, cy (perspektif); C "Fotoğrafla örtüşme" görünümünde, B izdüşümde kullanır | G1 |
+| Görünüm başına yeniden izdüşüm hatası | B | Eşiği aşan görünüm dokuya katılmaz | Faz 3 |
+| Çapa koordinatları | B → model.json → C | Aşağıdaki çapa listesinin kişiye özgü 3D koordinatları | G1 |
+| `silhouettes.json` | Biz (burun ayarı) | Aşağıda | G2 |
+| Aşama süreleri, metrikler | D (API yanıtı) | fit, ölçek, burun süreleri; kontur sapması (mm) | G1+ |
+
+**Çapa noktaları** (C köşe seçici sayfasında köşe numaralarını bize verir; arka uç koordinatlarını döner): glabella, nasion, rhinion, supratip, pronasale, kolumella, subnazale, labrale superius, alar crest sağ/sol, kanat tabanı sağ/sol, sırt sağ/sol, iç kantüs sağ/sol.
+
+### 6.2 Bize gelenler
+
+| Girdi | Kimden | İçerik |
+| --- | --- | --- |
+| EXIF'i düzeltilmiş görüntüler | D (io) | RGB, doğru yönde; EXIF odak uzaklığı (f35) varsa |
+| MediaPipe noktaları | D (landmarks) — sahiplik D ile netleşmeli | Görüntü başına 478 nokta (+iris), ifade katsayıları, dönüşüm matrisi, yaw |
+| Yuva atamaları | D (qc) | ön / sağ 45 / sol 45 / sağ 90 / sol 90 / video; yaw eşikleri: ön < 15°, çapraz 25–60°, profil > 60° |
+| Video kareleri | D | 15°'lik yaw kovalarında en keskin kare (−75…+75), ~8–16 kare; **uç kareler bize (siluet)** |
+| Kişi/saç maskesi | B ya da D (MediaPipe selfie multiclass) | Profil siluetini maskelemek için |
+| Profilde MediaPipe kaç dereceye kadar nokta buluyor | D | Saat-0 doğrulaması; profil kamerası stratejimizi belirler |
+| Güvenli mod bayrağı | D (API) | Açıkken: siluet ve video kapalı, burun modları yalnız burun noktalarıyla |
+| Cetvelle ölçülen göz bebeği mesafeleri | D (15:30 çekimi) | İris ölçeğini doğrulamak için |
+
+### 6.3 Akıştaki yerimiz
+
+```text
+D: girdi + kalite + noktalar ──► A: oturtma → ölçek → burun ──► B: doku → dışa aktarma ──► outputs/<id>/
+                                   (mesh, kameralar, çapalar)        (model.glb, model.obj, model.json)
+```
+
+Hedef süreler (GPU): girdi 1–2 sn, noktalar ~1 sn, **oturtma 2–5 sn**, **ölçek anında**, **burun 1–2 sn**, doku 3–8 sn, dışa aktarma ~1 sn. **Geometri toplamı < 10 sn.** Toplam 1 dk sınırı (hız bonusu +20).
+
+### 6.4 `silhouettes.json` sözleşmesi
+
+Her görünüm için:
+
+```json
+{"views": [{
+  "view_id": "right_90",
+  "image": "data/.../xxx.jpg",
+  "yaw_deg": 88.0,
+  "side": "right",
+  "contour_px": [[x, y], "... 40 nokta: nasion → pronasale → subnazale"]
+}]}
+```
+
+A üretir (D işini bitirince katılır); burun ince ayarı **yalnız bu dosyayı** okur.
+
+### 6.5 C'nin araçları (çapalarımızı kullanır)
+
+C'nin 12 aracı bizim çapa koordinatlarımızla deforme eder; çapalar yanlışsa araçlar yanlış bölgeyi oynatır. Bilgi için:
+
+| Kimlik | Araç | Birim, aralık | Bölge |
+| --- | --- | --- | --- |
+| dorsal_hump | Sırt kemeri | mm −4/+2 | Sırt, Z |
+| tip_projection | Uç çıkıklığı | mm ±4 | Uç löbülü, Z |
+| tip_rotation | Uç kalkıklığı | ° ±15 | Subnazale pivotu, X ekseni |
+| tip_width | Uç genişliği | mm −3/+1 | Uç, X ölçek |
+| alar_base_width | Kanat tabanı | mm −4/+2 | Kanat tabanı, X ölçek |
+| dorsal_width | Sırt genişliği | mm ±2 | Sırt yan duvarları |
+| radix, nose_length, columella, alar_flare, deviation, supratip | Ek araçlar | | |
+
+---
+
+## 7. Görevler (ayrıntılı)
+
+Önerilen modül yerleşimi (PLAN.md repo yapısına uygun):
+
+```text
+backend/pipeline/flame.py      FLAME katmanı (PyTorch), yükleme, maske/eşleme
+backend/pipeline/fit.py        tek ve çok görünümlü oturtma, kameralar, ölçek
+backend/pipeline/nose.py       burun modları, siluet/kontur, serbest düzeltme, bütünlük
+backend/tools/                 tek seferlik betikler (Adım 0 üretimi, mod önbelleği)
+backend/assets/ veya assets/   Adım 0 çıktıları (json, glb); .pkl/.npz önbellekler repoya girmez
+```
+
+### Adım 0 — paylaşılan temel dosyalar ✅ (PR kaldı)
+
+- [x] **UV kararı:** hybrid yapıldı; resmi FLAME UV'si lisansı uygunsa karşılaştırılacak. FLAME sitesinde ayrı indirilen UV'li şablona (texture space / head template) bak; lisansını kontrol et. Köşe ve UV noktası sayısını not et (UV noktası > 5023 olacak; GLB dikişte köşe çoğaltır).
+  - Lisans uygun değilse ya da yoksa: **xatlas** ile `v_template` üzerinden kendi UV'miz (göz küreleri ayrı ada olabilir). B'ye UV'nin parçalı olduğunu söyle.
+- [x] `export_flame_base.py`'yi UV'li GLB/OBJ yazacak şekilde güncelle (`TEXCOORD_0`, dikişte köşe çoğaltma; çoğaltılmış köşe → FLAME köşe numarası eşlemesini de dışa ver). C görüntüleyicide açılıyor mu, kontrol et.
+- [x] **`nose_mask.json`:** `FLAME_masks["nose"]` (379 köşe) + kenar ağırlığı: mesh komşuluğu üzerinden maske dışına hop mesafesi ile 1 → 0 smoothstep düşüş (~3–4 halka). Biçim önerisi: `{"vertices": [...], "weights": [...], "source": "FLAME_masks.pkl nose"}`.
+- [x] **Nokta eşlemesi genişletme:**
+  - Mevcut 105 noktayı al.
+  - MediaPipe kanonik yüz ağını (478 nokta, Apache-2.0) ~10 çapa noktasıyla (göz köşeleri, burun ucu, ağız köşeleri, çene) FLAME'e benzerlik dönüşümüyle hizala.
+  - Burun noktalarını ekle (aday id'ler: 1, 2, 4, 5, 6, 19, 45, 48, 64, 94, 97, 98, 115, 129, 168, 195, 197, 218, 220, 275, 278, 294, 326, 327, 344, 358, 438, 440 …); her noktaya en yakın FLAME yüzey noktası (üçgen + barisentrik).
+  - Yüz ovali (kontur) noktalarını çıkar — görünüşe bağlı kayarlar.
+  - Sonuç: toplam nokta sayısı ve burundaki sayı; bindirme render'ıyla kontrol.
+- [ ] Adım 0 dosyalarını PR ile main'e. B ve C'ye haber ver.
+
+### Ön hazırlık — tek görünümlü oturtma (Adım 0'dan sonra)
+
+- [ ] **FLAME katmanı (PyTorch):** `v = v_template + shapedirs[..., :300]·β + shapedirs[..., 300:]·ψ`; global R, t. Poz şimdilik sıfır (çene/göz pozu gerekirse sonra LBS). Test: β = ψ = 0 → `v_template` ile birebir.
+- [ ] **MediaPipe Tasks ile nokta çıkarma** (D'nin koduyla birleşene kadar kendi küçük sarmalayıcımız): `face_landmarker.task`, `output_face_blendshapes=True`, `output_facial_transformation_matrixes=True`. Normalize koordinatları piksel koordinatına çevir.
+- [ ] **Tek görünüm:** `cv2.solvePnP` (ortalama şablondaki eşleşmiş noktalarla) → R, t başlangıcı; sonra β + R, t optimize (Adam/LBFGS). Sonucu fotoğrafa bindir; **ortalama yeniden izdüşüm hatası (px)** yazdır. Multiview-3DMM-Fitting yalnız yapıya referans; kod bizim.
+
+### Faz 1 (17:00–19:30) → G1 (v0.1, uçtan uca ilk sürüm)
+
+- [ ] **Çok açılı ortak oturtma**
+  - Ortak β (100 → 300 bileşen, kademeli); görünüm başına R, t ve küçük ψ.
+  - Perspektif kamera: `f_px = f35 / 36 × uzun_kenar_px` (EXIF yoksa f35 = 26 mm). Ortak f, hafif düzenlileştirmeyle optimize.
+  - Kayıp: `Huber(yeniden izdüşüm) + λβ‖β‖² + λψ‖ψ‖²`.
+  - |yaw| > 25° görünümde **uzak taraf noktalarının ağırlığı 0** (MediaPipe görünmeyen yanağı uydurur).
+  - Burun noktaları ×2–3 ağırlık.
+- [ ] **Kanonik hizalama:** baş dik, yüz +Z. Kameraları aynı çerçeveye taşı.
+- [ ] **B'ye teslim arayüzü** (B ve D ile erkenden anlaş):
+  ```python
+  fit(views: list[View], safe_mode: bool) -> FitResult
+  # View: image (H,W,3), landmarks_px (478,2), slot, yaw, f35|None
+  # FitResult: vertices (5023,3) m, faces (9976,3), cameras {view_id: K, R, t},
+  #            anchors {name: [x,y,z]}, per_view_error_px, timings
+  ```
+- [ ] Çapa koordinatlarını (C'nin köşe numaralarından) FitResult'a ekle.
+- **G1 kriteri:** fotoğraf → kişiye özgü mesh → B'nin dokusu → C'de kaydırıcı burnu oynatıyor.
+
+### Faz 2 (20:00–01:00) → G2 (v0.5, zorunlular 4 yüzde, < 60 sn)
+
+1. [ ] **Ölçek (iris):** ön fotoğrafta `IPD_mm = 11.7 × IPD_px / iris_çapı_px` (iris ve göz bebekleri aynı derinlikte, perspektif sadeleşir). Modeli bu IPD'ye ölçekle. Cetvel ölçümleriyle karşılaştır; FLAME'in kendi ölçeği daha yakınsa varsayılan o. 54–74 mm dışında uyar. Belirsizlik ±%4 (sunumda söylenecek).
+2. [ ] **Profil kaynağı:** ±90° fotoğraf varsa o; yoksa videonun en büyük |yaw| kareleri (iki taraftan).
+3. [ ] **Profil kamerası:** noktalar bulunursa onlardan; bulunmazsa yaw ±90° başlangıç + burun hariç alın–dudak–çene konturuyla 2D benzerlik ICP'si.
+4. [ ] **±45° burun konturu → `silhouettes.json`** (D katılır): ten tene durduğu için maske ayıramaz, kenar tabanlı. MediaPipe burun noktalarıyla ilgi bölgesi → bilateral filtre + Scharr → kaba modelin izdüşen konturuna dik doğrultuda ±15 px içinde kenar ara → nasion → pronasale → subnazale boyunca 40 nokta. Debug görseli yalnız yerelde. Hedef < 3 sn.
+5. [ ] **Burun modları (ince ayarın 1. adımı, ~1 saat):** yalnız şekil sütunları (0–299). Burun bölgesi köşelerini kenarda 0'a inen ağırlıkla çarp → SVD → ~20–30 mod. Bir kez hesapla, önbelleğe al (`.npz`, repoya girmez). 2. aşamada β donuk; mod katsayıları α (öncül ‖α‖²) üç veri terimine oturtulur: burun noktaları, profil/video siluetı, ±45° kontur. Modların anlamını (kemer, kalkıklık…) render'la doğrula. **Kendi kapatma anahtarı olsun;** güvenli modda yalnız burun noktalarıyla çalışır.
+6. [ ] **Serbest burun düzeltmesi (modlardan sonra):** burun siluet köşelerini fotoğraf konturuna it. Cezalar: Laplace yumuşaklık + küçüklük ‖Δ‖². Varsayılan simetrik, |Δ| ≤ 6 mm, kenarda 0'a düşen ağırlık. **Ortalama kontur sapması eşiği aşarsa otomatik kapat ve logla.**
+7. [ ] **Önden düzeltme:** kanat tabanı genişliği ve burun orta hattının yanal sapması (ön fotoğraf noktalarından).
+8. [ ] **Bütünlük:** boyun deliğini kapat (alttan bakınca kafanın içi görünmesin), göz kürelerini koru; sivri/basamak/çatlak kontrolü.
+
+### Faz 3 (01:00–06:00) → G3 (v0.9, özellik dondurma) — isteğe bağlı
+
+- [ ] Saç hacmi: kafa derisini ön ve profil siluetine göre dışa şişir (aynı siluet kodu, sınırlı ve düzgün).
+- [ ] Daha pürüzsüz profil için bir kez alt bölme (UV yüz köşesi bazında bölünür).
+- [ ] 4+ yüzde parametre ayarı; Frankfort düzlemine hizalama.
+- [ ] B ile: görünüm başına hata eşiği (kötü görünüm dokudan çıkar).
+- Uyku vardiyası: **A ve B 03:30–06:00.**
+
+### Faz 4 (06:00–12:00) — yalnız hata düzeltme
+
+- Yeni özellik yok. Provalar 08:00, 10:30, 11:45. Yedek makinede aynı sürüm hazır.
+
+---
+
+## 8. Bitti tanımı (A hedefleri)
+
+- 4 takım yüzünde **oturtma < 5 sn**, **geometri toplamı (kontur + burun dahil) < 10 sn**.
+- **Profil kontur sapması < 1,5 mm.**
+- Hiçbir açıdan sivri, basamak ya da çatlak yok.
+- Aynı girdi her seferinde aynı sonucu verir (deterministik; tohumlar sabit).
+- Her riskli adımın kapatma anahtarı var (siluet, ±45° kontur, serbest düzeltme, burun modları).
+
+---
+
+## 9. Zaman çizelgesi ve kapılar
+
+| Saat | Kapı | A için anlamı |
+| --- | --- | --- |
+| Cmt 16:30 | G0 | FLAME yükleniyor ✓; Adım 0 dosyaları (geç kaldı) |
+| Cmt 19:30 | G1 (v0.1) | Çok açılı oturtma + kameralar + çapalar B'ye akıyor |
+| Paz 01:00 | G2 (v0.5) | Ölçek, profil, kontur, burun modları, serbest düzeltme, bütünlük; 4 yüzde |
+| Paz 06:00 | G3 (v0.9) | Özellik dondurma |
+| Paz 11:30 / 12:00 | G4 | v1.0-rc, sert dondurma |
+| Paz 12:30 | v1.0 | Test verisi; A yedek makinede |
+
+Bir kapı tutmazsa yeni işe geçilmez; herkes o kapıya döner. Main'de her saat çalışan sürüm olmalı.
+
+---
+
+## 10. Tuzaklar
+
+- **Ortografik kamera burnu büyütür:** telefon yakından çeker, perspektif şart.
+- **MediaPipe ±45°'de görünmeyen yanak noktalarını uydurur:** ağırlığını sıfırla.
+- **Fotoğraflar arası ifade farkı:** ψ görünüm başına, ama küçük tut.
+- **Sağ-sol karışıklığı:** +X kişinin solu. Yaw işaretini kendi fotoğraflarımızla bir kez doğrula, D ile aynı tanımı kullan.
+- GLB dikişte köşe çoğaltır: çapalar FLAME köşe numarasından hesaplanır, GLB numarasından değil.
+- `numpy.core` DeprecationWarning (pkl açarken) zararsız.
+- Siluet düzeltmesi bozulma yapabilir → sınır + Laplace + otomatik kapatma eşiği + güvenli mod.
+
+---
+
+## 11. Riskler ve B planları (A'nınkiler)
+
+| Risk | Belirti | B planı |
+| --- | --- | --- |
+| UV'li şablon yok / lisans uygun değil | — | xatlas ile kendi UV'miz |
+| Eşleme burunda zayıf | Burun oturmuyor | Kanonik ağ hizalamasıyla burun noktalarını genişlet (Adım 0) |
+| MediaPipe profilde çalışmaz | ±90°'de nokta yok | Siluet hizalamasıyla profil kamerası; videonun 60–75° kareleri |
+| Siluet düzeltmesi bozar (A5) | Sivri uç, basamak | Sınır + Laplace + otomatik kapatma; güvenli mod |
+| Oturtma yavaş | > 5 sn | Daha az β bileşeni, daha az iterasyon, GPU, iyi başlangıç (solvePnP) |
+| Ana makine çöker | Test günü | Bizim makine aynı v1.0 ile hazır, ısınma yapılmış |
+
+---
+
+## 12. Gizlilik (A için pratik kurallar)
+
+- Test ve gönüllü fotoğrafları **hiçbir AI asistanına, buluta ve repoya girmez.** Kodlama asistanıyla hata ayıklarken yalnız **sayısal çıktı ve log** paylaşılır; debug görsellerine yalnız biz bakarız.
+- Fotoğraflar `data/`, çıktılar `outputs/` altında (gitignore'da). Debug görselleri de bu klasörlerde tutulur.
+- Sunucu test günü yalnız 127.0.0.1.
+
+---
+
+## 13. Jüri sorularında A'nın cevapları
+
+- **Burun nasıl kişinin kendi burnu?** (1) ±45° fotoğraflar burnu derinlikte görür, burun noktaları ×2–3 ağırlık; (2) burna özel FLAME modları + profil/video siluetıyla şablon dışı düzeltme (kemer, uç çıkıklığı, nazolabial açı, kolumella); (3) önden kanat genişliği ve orta hat. Kanıt: "Fotoğrafla örtüşme" görünümü ve mm cinsinden profil sapması.
+- **mm değerini nasıl doğruladınız?** Ölçek iris çapından (11,7 mm), çekimde cetvelle ölçülen göz bebeği mesafeleriyle karşılaştırıldı; belirsizlik ±%4.
+- **Hazır modelin üstüne ne eklediniz?** Perspektif çok açılı oturtma, iris ile gerçek ölçek, burna özel FLAME modları, siluetle şablon dışı burun düzeltmesi.
+- **Sınırlar:** saç gerçek geometri değil, burun deliği içi modellenmiyor, ölçekte ±%4 belirsizlik.
