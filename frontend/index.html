@@ -16,7 +16,7 @@
             <div>
               <p class="wordmark"><span class="wordmark-mark">●</span> Burun simülasyonu</p>
               <h1 class="upload-title mt-6">Üç fotoğraftan, dokulu 3D yüz</h1>
-              <p class="upload-lede">Yüzün önden ve iki yandan (yaklaşık 45°) çekilmiş fotoğraflarını ekleyin. Profil fotoğrafları ve kısa bir baş çevirme videosu modeli daha da iyileştirir.</p>
+              <p class="upload-lede">Yüzün önden ve iki yandan (yaklaşık 45°) çekilmiş fotoğraflarını ekleyin ya da yalnızca başı sağdan sola yavaşça çeviren 5–10 saniyelik bir video yükleyin. Fotoğraf ve video birlikte en iyi sonucu verir.</p>
             </div>
             <button type="button" class="link-button" @click="generate(true)" :disabled="generating || checking">Şablonla dene</button>
           </header>
@@ -106,6 +106,7 @@
               </template>
             </ul>
 
+            <p x-show="videoOnly" x-cloak class="note mt-6" style="color: var(--marker)">Yalnız video ile devam edilecek: ön ve çapraz kareler videodan seçilir.</p>
             <p class="note mt-6">İyi ve eşit ışık kullanın. Nötr ifadeyle, gözlüksüz ve alın açıkken çekin; yüz kadrajın büyük kısmını kaplasın.</p>
             <p x-show="uploadError" role="alert" class="mt-4 rounded-lg p-3" style="background:#FBEDEC; color: var(--danger)" x-text="uploadError"></p>
             <div class="mt-6 flex flex-wrap items-center gap-4">
@@ -418,6 +419,9 @@
               <div class="kv"><span>Vertex sayısı</span><span class="num" x-text="info.vertexCount"></span></div>
               <div class="kv"><span>Doku</span><span x-text="info.hasTexture ? 'var' : 'yok'"></span></div>
               <div class="kv"><span>Boyut</span><span class="num" x-text="info.sizeMm + ' mm'"></span></div>
+              <div class="kv" x-show="geometrySource"><span>Şekil kaynağı</span>
+                <span :style="{ color: geometrySource === 'fit' ? 'var(--ok)' : '#8A4B08', fontWeight: 700 }"
+                      x-text="geometrySource === 'fit' ? 'Kişiye özel oturtma' : geometrySource === 'template' ? 'Ortalama şablon' : 'Geçici kafa'"></span></div>
               <template x-for="stage in stageTimes" :key="stage.stage">
                 <div class="kv"><span x-text="stage.label"></span><span class="num" x-text="formatSeconds(stage.seconds) + ' sn'"></span></div>
               </template>
