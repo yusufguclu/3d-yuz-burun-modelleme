@@ -27,3 +27,14 @@ dist/
 # Sistem
 .DS_Store
 .env
+
+# Ortak plan (PLAN.md) eklemeleri: üretilen modeller ve diğer telefon formatları
+outputs/
+*.heic
+*.heif
+*.webp
+*.glb
+*.obj
+*.mtl
+# Adım 0 şablonu FLAME lisansı doğrulanınca açılır:
+# !assets/flame_base.glb
