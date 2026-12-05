@@ -15,8 +15,8 @@
           <header class="mb-8 flex flex-wrap items-end justify-between gap-4">
             <div>
               <p class="wordmark"><span class="wordmark-mark">●</span> Burun simülasyonu</p>
-              <h1 class="upload-title mt-6">Üç fotoğraftan, dokulu 3D yüz</h1>
-              <p class="upload-lede">Yüzün önden ve iki yandan (yaklaşık 45°) çekilmiş fotoğraflarını ekleyin ya da yalnızca başı sağdan sola yavaşça çeviren 5–10 saniyelik bir video yükleyin. Fotoğraf ve video birlikte en iyi sonucu verir.</p>
+              <h1 class="upload-title mt-6">Fotoğraflardan dokulu 3D yüz</h1>
+              <p class="upload-lede">Yüzün en az üç fotoğrafını ekleyin: önden ve iki yandan (yaklaşık 45°). Profil ve ara açılardan çekilen her fotoğraf modeli, özellikle burnu, daha doğru yapar. Fotoğraf yerine başı sağdan sola yavaşça çeviren 5–10 saniyelik bir video da olur.</p>
             </div>
             <button type="button" class="link-button" @click="generate(true)" :disabled="generating || checking">Şablonla dene</button>
           </header>
@@ -28,75 +28,75 @@
                 <svg class="size-8" style="color: var(--marker)" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
                   <path d="M12 16V4m-4 4 4-4 4 4M4 15v4a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-4" />
                 </svg>
-                <span class="text-lg font-bold" x-text="mobileViewport ? 'Fotoğraf seçin' : 'Fotoğrafları buraya bırakın'"></span>
-                <span class="text-sm" style="color: var(--muted)" x-text="mobileViewport ? 'Kameradan çekin veya galeriden seçin' : 'Hepsini birden bırakabilirsiniz; her dosya doğru yere kendiliğinden yerleşir. JPG, PNG, HEIC, WebP, MP4, MOV.'"></span>
+                <span class="text-lg font-bold" x-text="mobileViewport ? 'Fotoğraf seçin' : (photos.length ? 'Daha fazla fotoğraf ekleyin' : 'Fotoğrafları buraya bırakın')"></span>
+                <span class="text-sm" style="color: var(--muted)" x-text="mobileViewport ? 'Kameradan çekin veya galeriden seçin' : 'İstediğiniz kadar fotoğrafı birden bırakın; her birinin açısı kendiliğinden bulunur. JPG, PNG, HEIC, WebP, MP4, MOV.'"></span>
               </label>
               <label x-show="mobileViewport" class="btn btn-outline w-full">
                 Video seçin (isteğe bağlı)
                 <input type="file" class="sr-only" accept="video/mp4,video/quicktime,.mp4,.mov" @change="onUploadFile($event)" />
               </label>
 
-              <template x-for="group in uploadGroups" :key="group.label">
-                <section :aria-label="group.label">
-                  <h2 class="mb-2 font-bold" x-text="group.label"></h2>
-                  <div class="grid gap-3 md:grid-cols-3">
-                    <template x-for="slot in group.slots" :key="slot.id">
-                      <div class="slot" :class="{ filled: uploads[slot.id], swapping: swapFrom === slot.id }">
-                        <div class="flex items-center gap-3">
-                          <template x-if="uploads[slot.id]?.url">
-                            <img :src="uploads[slot.id].url" alt="" class="slot-thumb" />
-                          </template>
-                          <svg x-show="!uploads[slot.id]?.url && !slot.video" aria-hidden="true" class="slot-thumb p-2" style="color: var(--muted)"
-                               viewBox="0 0 40 40" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
-                            <path :d="slotIcon(slot)" :transform="slot.angle < 0 ? 'translate(40 0) scale(-1 1)' : null" />
-                          </svg>
-                          <svg x-show="!uploads[slot.id]?.url && slot.video" aria-hidden="true" class="slot-thumb p-2" style="color: var(--muted)"
-                               viewBox="0 0 40 40" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
-                            <path d="M8 12h18v16H8zM26 18l7-4v12l-7-4" />
-                          </svg>
-                          <div class="min-w-0">
-                            <h3 class="font-bold" x-text="slot.label"></h3>
-                            <p class="truncate text-sm" style="color: var(--muted)" :title="uploads[slot.id]?.file.name"
-                               x-text="uploads[slot.id]?.file.name ?? (slot.video ? 'İsteğe bağlı' : 'Bekleniyor')"></p>
-                          </div>
-                        </div>
-                        <ul x-show="uploads[slot.id]?.warnings.length" class="mt-2 space-y-1 text-sm" style="color: #8A4B08">
-                          <template x-for="(warning, index) in uploads[slot.id]?.warnings ?? []" :key="index">
-                            <li x-text="warning"></li>
-                          </template>
-                        </ul>
-                        <div x-show="uploads[slot.id] || swapFrom" class="mt-2 flex flex-wrap gap-1">
-                          <button x-show="uploads[slot.id] && !slot.video && !swapFrom" type="button" @click="swapFrom = slot.id" class="link-button">Yer değiştir</button>
-                          <button x-show="swapFrom && compatibleSlot(uploads[swapFrom], slot.id)" type="button" @click="swapUpload(slot.id)" class="link-button"
-                                  x-text="swapFrom === slot.id ? 'Vazgeç' : uploads[slot.id] ? 'Bununla değiştir' : 'Buraya taşı'"></button>
-                          <button x-show="uploads[slot.id] && !swapFrom" type="button" @click="removeUpload(slot.id)" class="link-button" style="color: var(--muted)">Kaldır</button>
-                        </div>
-                      </div>
-                    </template>
-                  </div>
-                </section>
-              </template>
+              <!-- Açı şeridi: hangi açıdan kaç fotoğraf var -->
+              <section aria-label="Açılar">
+                <div class="mb-2 flex flex-wrap items-baseline justify-between gap-2">
+                  <h2 class="font-bold">Açılar</h2>
+                  <p class="text-sm num" :style="{ color: photos.length >= minPhotos ? 'var(--ok)' : 'var(--muted)' }"
+                     x-text="photos.length + ' fotoğraf · en az ' + minPhotos"></p>
+                </div>
+                <ul class="angle-strip">
+                  <template x-for="angle in coverage" :key="angle.id">
+                    <li class="angle" :class="{ covered: angle.count, core: angle.core }">
+                      <svg aria-hidden="true" class="size-9" viewBox="0 0 40 40" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+                        <path :d="slotIcon(angle)" :transform="angle.angle < 0 ? 'translate(40 0) scale(-1 1)' : null" />
+                      </svg>
+                      <span class="angle-name" x-text="angle.label"></span>
+                      <span class="angle-count num" x-text="angle.count ? angle.count + ' fotoğraf' : (angle.core ? 'Gerekli' : 'İsteğe bağlı')"></span>
+                    </li>
+                  </template>
+                </ul>
+              </section>
 
-              <section x-show="unassigned.length" class="slot" style="border-color: #E8C68F; background: #FFFBF3">
-                <h2 class="font-bold">Bu dosyaların yeri belirsiz</h2>
-                <p class="mb-2 text-sm" style="color: var(--muted)">Her biri için doğru açıyı seçin ya da fazlalıkları kaldırın.</p>
-                <div class="space-y-2">
-                  <template x-for="entry in unassigned" :key="entry.id">
-                    <div class="flex flex-wrap items-center gap-2 text-sm">
-                      <span class="min-w-0 truncate" x-text="entry.file.name"></span>
-                      <select aria-label="Dosyanın açısı" @change="assignUpload(entry, $event.target.value)" class="field" style="width: auto; min-height: 36px">
+              <!-- Eklenen fotoğraflar -->
+              <section x-show="photos.length" aria-label="Eklenen fotoğraflar">
+                <h2 class="mb-2 font-bold">Fotoğraflar</h2>
+                <ul class="photo-grid">
+                  <template x-for="photo in photos" :key="photo.id">
+                    <li class="photo-card" :class="{ unplaced: !photo.slot }">
+                      <div class="photo-frame">
+                        <template x-if="photo.url"><img :src="photo.url" :alt="photo.file.name" /></template>
+                        <span x-show="!photo.url" class="photo-missing">Önizleme yok</span>
+                        <button type="button" class="photo-remove" @click="removePhoto(photo)" :aria-label="photo.file.name + ' fotoğrafını kaldır'">
+                          <svg viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 4l8 8M12 4l-8 8" /></svg>
+                        </button>
+                      </div>
+                      <select class="field photo-angle" :aria-label="photo.file.name + ' açısı'" :value="photo.slot" @change="setPhotoSlot(photo, $event.target.value)">
                         <option value="">Açı seçin</option>
-                        <template x-for="slot in slots.filter(slot => compatibleSlot(entry, slot.id))" :key="slot.id">
-                          <option :value="slot.id" x-text="slot.label"></option>
+                        <template x-for="angle in angles" :key="angle.id">
+                          <option :value="angle.id" :selected="photo.slot === angle.id" x-text="angle.label"></option>
                         </template>
                       </select>
-                      <button type="button" @click="removeUnassigned(entry)" class="link-button" style="color: var(--muted)">Kaldır</button>
-                      <template x-for="(warning, index) in entry.warnings" :key="index">
-                        <p class="w-full text-sm" style="color: #8A4B08" x-text="warning"></p>
+                      <p x-show="!photo.slot" class="photo-note">Yüz bulunamadı ya da açı belirsiz.</p>
+                      <template x-for="(warning, index) in photo.warnings" :key="index">
+                        <p class="photo-note" x-text="warning"></p>
                       </template>
-                    </div>
+                    </li>
+                  </template>
+                </ul>
+              </section>
+
+              <!-- Video -->
+              <section x-show="video" x-cloak class="slot filled flex items-center gap-3" aria-label="Video">
+                <svg aria-hidden="true" class="slot-thumb p-2" style="color: var(--marker)" viewBox="0 0 40 40" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M8 12h18v16H8zM26 18l7-4v12l-7-4" />
+                </svg>
+                <div class="min-w-0 flex-1">
+                  <h3 class="font-bold">Video</h3>
+                  <p class="truncate text-sm" style="color: var(--muted)" x-text="video?.file.name"></p>
+                  <template x-for="(warning, index) in video?.warnings ?? []" :key="index">
+                    <p class="text-sm" style="color: #8A4B08" x-text="warning"></p>
                   </template>
                 </div>
+                <button type="button" @click="removeVideo()" class="link-button" style="color: var(--muted)">Kaldır</button>
               </section>
             </fieldset>
 
@@ -111,11 +111,11 @@
             <p x-show="uploadError" role="alert" class="mt-4 rounded-lg p-3" style="background:#FBEDEC; color: var(--danger)" x-text="uploadError"></p>
             <div class="mt-6 flex flex-wrap items-center gap-4">
               <button type="submit" :disabled="!canGenerate" class="btn btn-primary" style="min-height: 48px; padding: 0 24px; font-size: 16px">3D modeli oluştur</button>
-              <div x-show="clockStarted !== null || generating" class="flex items-center gap-2 text-sm font-bold">
-                <span x-show="checking || generating" aria-hidden="true" class="spinner"></span>
-                <span role="status" x-text="checking ? 'Dosyalar kontrol ediliyor' : generating ? progressLabel : 'Geçen süre'"></span>
-                <span class="num" x-text="elapsed.toFixed(1) + ' sn'"></span>
+              <div x-show="checking || generating" class="flex items-center gap-2 text-sm font-bold">
+                <span aria-hidden="true" class="spinner"></span>
+                <span role="status" x-text="checking ? 'Fotoğraflar kontrol ediliyor' : progressLabel"></span>
               </div>
+              <p x-show="!checking && !generating && generateHint" class="text-sm" style="color: var(--muted)" x-text="generateHint"></p>
             </div>
           </form>
         </div>
@@ -129,8 +129,6 @@
           <div class="flex min-w-0 flex-wrap items-center gap-x-4 gap-y-1">
             <p class="wordmark"><span class="wordmark-mark">●</span> Burun simülasyonu</p>
             <span class="model-meta truncate" x-text="modelLabel"></span>
-            <span x-show="modelTime !== null" class="time-badge num" :class="modelTime < 60 ? 'fast' : 'slow'"
-                  x-text="modelTime === null ? '' : 'Model ' + formatSeconds(modelTime) + ' sn’de hazır'"></span>
           </div>
           <div class="flex flex-wrap items-center gap-1">
             <button type="button" class="btn" @click="enterPresentation()" :disabled="!info.vertexCount">Sunum</button>
@@ -422,9 +420,6 @@
               <div class="kv" x-show="geometrySource"><span>Şekil kaynağı</span>
                 <span :style="{ color: geometrySource === 'fit' ? 'var(--ok)' : '#8A4B08', fontWeight: 700 }"
                       x-text="geometrySource === 'fit' ? 'Kişiye özel oturtma' : geometrySource === 'template' ? 'Ortalama şablon' : 'Geçici kafa'"></span></div>
-              <template x-for="stage in stageTimes" :key="stage.stage">
-                <div class="kv"><span x-text="stage.label"></span><span class="num" x-text="formatSeconds(stage.seconds) + ' sn'"></span></div>
-              </template>
 
               <h2 class="group-title">Araç doğrulaması</h2>
               <p class="note" style="margin-top: 0">Her araç uç değerlerinde çalıştırılır; kaydırıcıdaki değerin modelde gerçekten o kadar mm ya da derece değiştirdiği ölçülür.</p>
