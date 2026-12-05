@@ -53,6 +53,7 @@ def main(args: list[str]) -> int:
             rgb = io.load_image(p)
             r = qc.analyze_image(rgb)
             r.pop("_face", None)
+            r["metrics"]["f35"] = io.read_f35(p)
             ms = (time.perf_counter() - t0) * 1000
             size = f"{r['width']}x{r['height']}"
             print(f"{p.name[:32]:32} {str(kind):6} {size:>11} {str(r['yaw']):>7} {str(r['pitch']):>6} "

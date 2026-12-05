@@ -97,6 +97,7 @@ def _public_view(v: View) -> dict:
         "slot_source": v.slot_source, "yaw": q.get("yaw"),
         "width": q.get("width"), "height": q.get("height"),
         "face_found": q.get("face_found"), "warnings": q.get("warnings", []),
+        "f35": q.get("f35"),
         "roles": v.roles,
         "pose": q.get("pose"),  # yüzsüz profilde burun/kulak pikselleri ve taraf (A için)
     }
@@ -112,6 +113,7 @@ def run(views: list[View], ctx: Context) -> dict:
     t_all = time.perf_counter()
     timer = StageTimer(ctx)
     geometry = Geometry()
+    export_meta: dict = {}  # B'nin model.json'undaki axes/topology; yeniden yazarken korunur
     tex = None
     try:
         # 1) Girdi ---------------------------------------------------------
@@ -140,6 +142,7 @@ def run(views: list[View], ctx: Context) -> dict:
                     res = qc.analyze_image(v.image, slot_hint=v.slot)
                     face = res.pop("_face", None)
                     v.qc = res
+                    v.qc["f35"] = io.read_f35(v.path)  # EXIF 35 mm odak (B/A kamera tahmini)
                     v.yaw = res.get("yaw")
                     if face is not None:
                         v.landmarks, v.transform = face.landmarks, face.transform
@@ -222,7 +225,7 @@ def run(views: list[View], ctx: Context) -> dict:
                     ctx.out_dir, ctx.model_id, geometry.vertices, tex.rgb, cameras=geometry.cameras)
                 b_meta = json.loads(Path(paths["json"]).read_text(encoding="utf-8"))
                 geometry.anchors = geometry.anchors or b_meta.get("anchors", {})
-                ctx.debug["export_meta"] = {k: b_meta.get(k) for k in ("axes", "topology")}
+                export_meta = {k: b_meta[k] for k in ("axes", "topology") if k in b_meta}
                 exported = {"glb": paths["glb"], "source": geometry.source}
             else:
                 exported = fallback.export_model(geometry, tex, ctx)
@@ -251,6 +254,7 @@ def run(views: list[View], ctx: Context) -> dict:
         "anchors": geometry.anchors,
         "cameras": geometry.cameras,
         "metrics": geometry.metrics,
+        **export_meta,
         "created_at": datetime.now(timezone.utc).astimezone().isoformat(timespec="seconds"),
     }
     try:

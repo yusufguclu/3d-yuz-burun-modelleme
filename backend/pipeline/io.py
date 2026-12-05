@@ -98,3 +98,31 @@ def iter_video_frames(
             yield i / fps, frame.reshape(h, w, 3)
     finally:
         gen.close()  # ffmpeg sürecini kapat (Windows'ta dosya kilidi kalmasın)
+
+
+def read_f35(path: Path) -> float | None:
+    """EXIF'ten 35 mm eşdeğer odak uzunluğu (mm). Yoksa None.
+
+    B'nin kamera tahmini (texture.estimate_focal_px) ve A'nın oturtması bunu kullanır:
+    f_px = f35 / 36 * uzun_kenar_px. Telefon ana kamerası tipik olarak 24–28 mm.
+    Önce FocalLengthIn35mmFilm (0xA405); yoksa FocalLength (0x920A) × ölçek bilinmediği
+    için kullanılmaz. Değer 10–200 mm dışında ise güvenilmez sayılır.
+    """
+    try:
+        with Image.open(path) as im:
+            exif = im.getexif()
+            if not exif:
+                return None
+            val = None
+            try:
+                val = exif.get_ifd(0x8769).get(0xA405)  # Exif alt-IFD
+            except Exception:
+                val = None
+            if val is None:
+                val = exif.get(0xA405)
+            if val is None:
+                return None
+            f = float(val)
+            return f if 10.0 <= f <= 200.0 else None
+    except Exception:
+        return None

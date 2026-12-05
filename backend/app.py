@@ -253,6 +253,7 @@ def check(file: UploadFile = File(...), slot: str | None = Form(None)):
             t_dec = time.perf_counter()
             res = qc.analyze_image(rgb, slot_hint=slot)
             res.pop("_face", None)
+            res["f35"] = io.read_f35(view.path)
             video = None
         else:
             t_dec = time.perf_counter()

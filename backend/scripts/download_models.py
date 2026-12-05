@@ -1,7 +1,7 @@
 """MediaPipe modellerini backend/models/ altına indirir (bir kez, internetle).
 
 Kaynak: MediaPipe resmi sayfalarının "Models" tablolarındaki bağlantılar
-(Face Landmarker ve Pose Landmarker). Var olan dosyalar yeniden indirilmez.
+(Face Landmarker, Pose Landmarker, Image Segmenter). Var olan dosyalar yeniden indirilmez.
 Kullanım (backend/ klasöründe):  .venv\\Scripts\\python scripts\\download_models.py
 """
 from __future__ import annotations
@@ -19,6 +19,9 @@ MODELS = {
     # Vücut noktaları: profil fotoğrafında yüz bulunamayınca burun/kulak konumundan taraf
     "pose_landmarker_full.task":
         "https://huggingface.co/litert-community/MediaPipe-PoseLandmarker-Full/resolve/main/pose_landmarker_full.task",
+    # B'nin doku maskesi: 0 arka plan, 1 saç, 2 vücut teni, 3 yüz teni, 4 giysi, 5 diğer
+    "selfie_multiclass_256x256.tflite":
+        "https://huggingface.co/litert-community/MediaPipe-ImageSegmenter-Selfie-Multiclass/resolve/main/selfie_multiclass_256x256.tflite",
 }
 
 
