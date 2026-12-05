@@ -2,7 +2,7 @@
 
 Bu dosya A'nın tek çalışma kaynağıdır: PLAN.md'den A'yı ilgilendiren her şey ve diğer kişilerin işlerinden bize dokunan kısımlar burada. Plan değişirse yalnız ilgili bölüm buraya taşınır.
 
-Son güncelleme: 2026-12-05 ~18:45 (Adım 0 PR #3'te; Faz 1 çekirdeği çalışıyor, D'nin fit.py'sine bağlanmayı bekliyor)
+Son güncelleme: 2026-12-05 ~20:00 (Adım 0 main'de; Faz 1 fit.py'ye bağlandı, D'nin sunucusunda uçtan uca denendi; B'nin bake_texture'ı bekleniyor)
 
 Dal: `feat/a-geometri`. PR: yusufguclu/3d-yuz-burun-modelleme#3 (#2, dal adı değişince kapandı).
 
@@ -41,8 +41,15 @@ D işini bitirince siluet ve ±45° konturda bize katılır.
 - [ ] (İsteğe bağlı, Faz 3 vakit kalırsa) Tamamen temiz lisans için: burun maskesini geometriden seç, eşlemeyi elle seçilmiş ~10 çapa + kanonik ağ bükmesiyle üret (~30–45 dk)
 - [x] Adım 0 dosyalarının main'e PR'ı (#3); B ve C'ye haber (Tuna)
 - [x] **Faz 1 çekirdeği:** `backend/pipeline/flame.py` (FLAME katmanı), `backend/pipeline/fitting.py` (çok açılı oturtma + D adaptörü + ısınma)
-- [ ] D'nin `fit.py`'sine bağla (D'nin dalı main'e girince; aşağıdaki "Ekiple açık konular")
-- [ ] Bindirme görsellerini kontrol et (Tuna, `outputs/debug/yuz-tuna/overlay_*.jpg`)
+- [x] `fit.py` → `fit_from_views` bağlandı; ısınma `fit.py` import edilirken arka plan iş parçacığında (D'nin `app.py`'sine dokunmadan); torch yoksa oturtma atlanır
+- [x] Oturtulmuş kafa dokusuz `outputs/<id>/geometry.glb` olarak yazılıyor (UV + `_FLAME_INDEX`); B'nin dokusu yokken akış şablon yerine bunu sunuyor (`geometry_source: fit`)
+- [x] Bozuk görünüm koruması: yüz < 40 px / NaN nokta / tutarsız solvePnP (> %15 yüz) → görünüm atlanır, `metrics.fit.skipped_views`; sonda NaN → hata (akış şablona düşer)
+- [x] Bindirme görselleri kontrol edildi (Tuna): noktalar kaş, göz, burun, dudakta üst üste; mesh tepesi saçın içinde (beklenen)
+- [ ] B: `texture.bake_texture(views, geometry, ctx)` (akış bunu arıyor, henüz yok) — `geometry.cameras` ile
+
+**Uçtan uca (D'nin sunucusu, 127.0.0.1, 3 foto + video):** 12 görünüm (3 foto + 9 video karesi; 2 yüzsüz profil adayı oturtmaya girmiyor), burun hatası 0,74–1,3 mm, toplam **4,0–5,7 sn** (geometri 2,1–2,3 sn). torch 4 iş parçacığına sabit: 14 iş parçacığıyla sunucuda geometri 10,8 sn'ye çıkıyordu. GPU bu boyutta daha yavaş (4,3 sn, çağrı maliyeti).
+
+**Dikkat:** D'nin sunucusu açılışta `outputs/`'u temizliyor → `outputs/debug/` (nokta önbelleği, bindirmeler) gider; `detect_landmarks.py` + `fit_folder.py` ile yeniden üretilir. D yuva adlarını `right_45` biçimine çevirdi (bizim kod etkilenmiyor).
 
 Adım 0 çıktılarının ayrıntısı: `assets/README.md`.
 
