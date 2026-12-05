@@ -25,7 +25,8 @@ Telefonla çekilmiş ön ve ±45° fotoğraflardan kişiye özgü, dokulu FLAME 
 - `src/main.js` — Alpine `app`: ekran durumu, yükleme/kronometre, araç değerleri, geçmiş, dışa aktarma.
 - `src/api.js` — arka uç istemcisi (`check`, `reconstruct`, `purge`, `outputPath`). Mock modu `?mock`.
 - `src/config.js` — `MOCK_API`.
-- `src/engine/scene.js` — `Viewer`: sahne, ışık, kamera, `loadGLB`, `loadPlaceholder`, `setView(name)`, `setLayout('split'|'curtain'|'single')`, `setCurtainPosition(fraction)`, `comparisonPasses()`, `setFraming(target, radius, view?, animate?)`, `setDifferenceMap(enabled)`, `renderNextFrame()`, `info()`. `model` = sonrası, `beforeModel` = öncesi (asla deforme edilmez); `headMesh` ve `beforeHeadMesh` ana mesh'ler.
+- `src/engine/scene.js` — `Viewer`: sahne, ışık, kamera, `loadGLB`, `loadPlaceholder`, `setView(name)`, `setLayout('split'|'curtain'|'single')`, `setCurtainPosition(fraction)`, `comparisonPasses()`, `setFraming(target, radius, view?, animate?)`, `setDifferenceMap(enabled)`, `setPhotoComparison(stage, calibration)`, `setPhotoWireframe(enabled)`, `clearPhotoComparison()`, `renderNextFrame()`, `info()`. `model` = sonrası, `beforeModel` = öncesi (asla deforme edilmez); `headMesh` ve `beforeHeadMesh` ana mesh'ler.
+- `src/engine/photoCamera.js` — OpenCV kalibrasyonundan Three.js kamerası ve fotoğraf üzerinde 2B çapa izdüşümleri.
 - `src/engine/differenceMap.js` — sonraki yüzey için orijinal normale izdüşürülen işaretli fark, ±4 mm.
 - `src/engine/measurements.js` — `ModelMeasurements.read()`, en yakın çapa köşelerinden öncesi/sonrası ölçümleri. `src/engine/measurementGuides.js` çizgileri, `src/measurementLabels.js` panel başına etiketleri çizer.
 - `src/engine/vertexPicker.js` — `VertexPicker`, karşılaştırma düzenine göre kafa mesh'inde köşe seçimi ve çapa ataması. `Viewer.onComparisonPass(pass)` ile çapa işaretleri yalnız Öncesi görünümünde çizilir. `src/pickerLabels.js` bunların HTML etiketlerini çizer.
@@ -57,6 +58,8 @@ Korunan noktalar: glabella ve labrale_superius hiçbir araçta 0.1 mm'den fazla 
 | POST /api/purge | — | tüm yüklenen/üretilen veriyi siler |
 400 yanıtında `{"detail": "..."}` aynen kullanıcıya gösterilir. Yuvalar: front, right_45, left_45, right_90, left_90, video. Formatlar: jpg, jpeg, png, heic, heif, webp, mp4, mov.
 
+`model.json` içindeki `cameras.<yuva>` kaydı `{R, t, f, cx, cy, width, height, reproj_error_px}` alanlarını içerir. Yuvalar `front`, `left_45`, `right_45` ve varsa `right_90`, `left_90` olur. Model koordinatları GLB'deki FLAME metre koordinatlarıdır. OpenCV uzayı `Xc = R·X + t` (3×3 `R`, üç bileşenli `t`), +X sağ, +Y aşağı, +Z ileri. Sol üst başlangıçlı piksel izdüşümü `u = f·Xc.x/Xc.z + cx`, `v = f·Xc.y/Xc.z + cy`. `width` ve `height`, EXIF yönü düzeltilmiş ve küçültülmüş fotoğrafın piksel boyutlarıdır. `reproj_error_px` ortalama yeniden izdüşüm hatasıdır.
+
 ## Kronometre (F18, hız bonusu)
 İlk dosya bırakıldığında başlar, model ekranda ilk kez çizildikten sonra (`renderNextFrame`) durur. Editörde kalıcı rozet.
 
@@ -86,6 +89,6 @@ Birim "°" ise JSON'da "deg". `measurements.before` ve `measurements.after` öl�
 - supratip · Uç üstü çukurluğu · mm ±2 · profil, çapraz · ek (pozitif değer −Z)
 
 ## Durum (güncel tut)
-Bitti: sahne, 6 görünüm (1–6 kısayol), GLB yükleme + sürükle-bırak, yan yana/perde/tek karşılaştırma, yüz ve burun kadrajı, deformasyon motoru, 12 araç, çoklu referans görünüm, geri al/ileri al/sıfırla, verify(), ölçüm çizgileri (F15), fark haritası (F16), pafta PNG/PDF (F17), mobil düzen ve dokunma kontrolleri (F19), dışa aktarma, köşe seçici, yükleme ekranı + /api/check yerleşimi + kronometre + mock, purge.
-Sırada: fotoğrafla örtüşme görünümü.
+Bitti: sahne, 6 görünüm (1–6 kısayol), GLB yükleme + sürükle-bırak, yan yana/perde/tek karşılaştırma, yüz ve burun kadrajı, deformasyon motoru, 12 araç, çoklu referans görünüm, geri al/ileri al/sıfırla, verify(), ölçüm çizgileri (F15), fark haritası (F16), pafta PNG/PDF (F17), mobil düzen ve dokunma kontrolleri (F19), dışa aktarma, köşe seçici, yükleme ekranı + /api/check yerleşimi + kronometre + mock, purge, fotoğrafla örtüşme görünümü (kalibre kamera, saydamlık, kenar çizgileri ve 2B çapalar).
+Doğrulama bekliyor: gerçek model ve fotoğraflarla örtüşme kontrolü.
 Kapılar: G1 19:30 uçtan uca · G2 01:00 F1–F12 tamam · G3 06:00 özellik dondurma.

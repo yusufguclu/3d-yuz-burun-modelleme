@@ -2,6 +2,11 @@
 
 [x-cloak] { display: none !important; }
 #viewer canvas { display: block; width: 100%; height: 100%; touch-action: none; }
+#viewer .photo-stage > canvas { position: absolute; inset: 0; }
+#viewer .photo-stage > canvas:last-child {
+  opacity: var(--photo-model-opacity);
+  pointer-events: none;
+}
 
 @media (width < 768px) {
   .mobile-viewport {

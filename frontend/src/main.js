@@ -2,6 +2,7 @@ import './style.css'
 import Alpine from 'alpinejs'
 import { Vector3 } from 'three'
 import { Viewer, VIEWS } from './engine/scene.js'
+import { photoAnchorPoints } from './engine/photoCamera.js'
 import { NoseDeformer } from './engine/noseTools.js'
 import { VertexPicker } from './engine/vertexPicker.js'
 import { downloadFile, downloadJson, exportGlb, exportObj, exportTexture, makeChangesDocument } from './modelExport.js'
@@ -129,6 +130,15 @@ Alpine.data('app', () => ({
   mobileViewport: mobileViewport.matches,
   layout: mobileViewport.matches ? 'curtain' : 'split',
   layoutChosen: false,
+  photoCameras: {},
+  photoActive: false,
+  photoSlot: '',
+  photoOpacity: 50,
+  photoWireframe: false,
+  photoShowAnchors: true,
+  photoPoints: [],
+  photoMessage: '',
+  photoRequest: 0,
   differenceMapOn: false,
   measurementsVisible: false,
   measurementRows: MEASUREMENTS,
@@ -158,6 +168,7 @@ Alpine.data('app', () => ({
     return !this.generating && !this.checking && !this.unassigned.length &&
       this.uploadGroups[0].slots.every(slot => this.uploads[slot.id])
   },
+  get photoViews() { return slots.filter(({ id, video }) => !video && this.photoCameras[id]) },
   get viewLabel() { return VIEWS[this.currentView]?.label ?? '' },
   get hasNoseChanges() { return Object.values(this.noseValues).some(value => value !== 0) },
   get canUndoNose() { return this.historyIndex > 0 },
@@ -318,7 +329,10 @@ Alpine.data('app', () => ({
       const result = template ? null : await reconstruct(files, manualSlots)
       this.progressLabel = 'Model ve ölçümler yükleniyor'
       modelVertexMap = null
-      const metadata = result?.model_json_url ? await loadOptionalJson(outputPath(result.model_json_url)) : null
+      const metadataUrl = result && !MOCK_API
+        ? result.model_json_url ?? `/outputs/${encodeURIComponent(result.model_id)}/model.json`
+        : null
+      const metadata = metadataUrl ? await loadOptionalJson(outputPath(metadataUrl)) : null
       modelAnchors = metadata?.anchors ?? result?.anchors ?? null
       const mapUrl = metadata?.vertex_map_url ?? result?.vertex_map_url
       if (mapUrl) {
@@ -338,6 +352,8 @@ Alpine.data('app', () => ({
       if (modelVertexMap && modelVertexMap.length !== viewer.headMesh.geometry.getAttribute('position').count) {
         throw new Error('Model ve vertex eşlemesi uyuşmuyor. Lütfen tekrar deneyin.')
       }
+      this.photoSlot = ''
+      this.photoCameras = metadata?.cameras ?? {}
       this.screen = 'editor'
       await this.$nextTick()
       await viewer.renderNextFrame()
@@ -361,6 +377,9 @@ Alpine.data('app', () => ({
 
   newPhotos() {
     if (this.generating || this.deleting) return
+    this.closePhotoComparison()
+    this.photoSlot = ''
+    this.photoCameras = {}
     for (const id of Object.keys(this.uploads)) this.removeUpload(id)
     for (const entry of this.unassigned) this.removeUnassigned(entry)
     this.stopClock()
@@ -568,7 +587,55 @@ Alpine.data('app', () => ({
     return Number.isFinite(before) && Number.isFinite(after) ? after - before : null
   },
 
+  async openPhotoComparison(slot = this.photoViews[0]?.id) {
+    const camera = Alpine.raw(this.photoCameras[slot])
+    if (!camera) return
+    const request = ++this.photoRequest
+    this.photoSlot = slot
+    this.photoActive = true
+    this.photoPoints = []
+    this.photoMessage = 'Fotoğraf açılıyor…'
+    viewer.clearPhotoComparison()
+
+    const canvas = this.$refs.comparisonPhoto
+    canvas.width = 0
+    canvas.height = 0
+    let bitmap
+    try {
+      bitmap = await createImageBitmap(this.uploads[slot]?.file, { imageOrientation: 'from-image' })
+      if (request !== this.photoRequest) return
+      canvas.width = camera.width
+      canvas.height = camera.height
+      canvas.getContext('2d').drawImage(bitmap, 0, 0, camera.width, camera.height)
+      viewer.setPhotoComparison(this.$refs.photoStage, camera)
+      viewer.setPhotoWireframe(this.photoWireframe)
+      this.photoPoints = photoAnchorPoints(camera, modelAnchors)
+      this.photoMessage = ''
+    } catch {
+      if (request === this.photoRequest) this.photoMessage = 'Bu fotoğraf tarayıcıda gösterilemiyor.'
+    } finally {
+      bitmap?.close()
+    }
+  },
+
+  closePhotoComparison() {
+    if (!this.photoActive) return
+    this.photoRequest++
+    this.photoActive = false
+    this.photoPoints = []
+    this.photoMessage = ''
+    viewer.clearPhotoComparison()
+    this.$refs.comparisonPhoto.width = 0
+    this.$refs.comparisonPhoto.height = 0
+  },
+
+  setPhotoWireframe(enabled) {
+    this.photoWireframe = enabled
+    viewer.setPhotoWireframe(enabled)
+  },
+
   setLayout(layout) {
+    this.closePhotoComparison()
     this.layoutChosen = true
     viewer.setLayout(layout)
     this.layout = viewer.layout
@@ -616,7 +683,7 @@ Alpine.data('app', () => ({
   },
 
   startPick(event) {
-    if (!picker || event.target !== viewer.renderer.domElement || !event.isPrimary || event.button !== 0) return
+    if (this.photoActive || !picker || event.target !== viewer.renderer.domElement || !event.isPrimary || event.button !== 0) return
     pickPointer = { id: event.pointerId, x: event.clientX, y: event.clientY }
   },
 
@@ -690,6 +757,9 @@ Alpine.data('app', () => ({
       modelVertexMap = null
       modelAnchors = null
       await viewer.loadGLB(file)
+      this.closePhotoComparison()
+      this.photoSlot = ''
+      this.photoCameras = {}
       this.info = { ...viewer.info(), name: file.name }
       this.exportModelId = file.name.replace(/\.[^.]+$/, '')
       this.paftaModelId = null

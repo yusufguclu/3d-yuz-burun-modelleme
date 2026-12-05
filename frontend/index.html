@@ -194,17 +194,35 @@
                  @dragover.prevent="dragging = true"
                  @dragleave.prevent="dragging = false"
                  @drop.prevent="onDrop($event)">
-          <div id="viewer" class="absolute inset-0"></div>
-          <div id="picker-labels" x-show="debugPicker" class="pointer-events-none absolute inset-0 overflow-hidden" aria-hidden="true"></div>
-          <div id="measurement-labels" x-show="measurementsVisible" x-cloak
+          <div id="viewer" class="absolute inset-0">
+            <div x-show="photoActive" x-cloak
+                 class="absolute inset-0 z-10 grid place-items-center overflow-hidden bg-slate-900">
+              <div x-ref="photoStage" class="photo-stage relative overflow-hidden"
+                   :style="{ '--photo-model-opacity': photoOpacity / 100 }">
+                <canvas x-ref="comparisonPhoto" width="0" height="0" role="img" aria-label="Yüklenen fotoğraf"></canvas>
+                <div x-show="photoShowAnchors" class="pointer-events-none absolute inset-0 z-10" aria-hidden="true">
+                  <template x-for="point in photoPoints" :key="point.name">
+                    <span class="absolute size-2 -translate-x-1/2 -translate-y-1/2 rounded-full bg-yellow-300 ring-1 ring-slate-900"
+                          :style="{ left: (point.u * 100) + '%', top: (point.v * 100) + '%' }"></span>
+                  </template>
+                </div>
+              </div>
+              <p x-show="photoMessage" x-text="photoMessage" role="status"
+                 class="absolute inset-x-4 text-center text-sm font-medium text-white"></p>
+              <span x-show="photoCameras[photoSlot]" class="absolute right-3 top-3 z-10 rounded-lg bg-white/90 px-2 py-1 text-xs font-semibold"
+                    x-text="'Ortalama sapma: ' + photoCameras[photoSlot]?.reproj_error_px + ' px'"></span>
+            </div>
+          </div>
+          <div id="picker-labels" x-show="debugPicker && !photoActive" class="pointer-events-none absolute inset-0 overflow-hidden" aria-hidden="true"></div>
+          <div id="measurement-labels" x-show="measurementsVisible && !photoActive" x-cloak
                class="pointer-events-none absolute inset-0 overflow-hidden" aria-hidden="true"></div>
-          <div x-show="differenceMapOn" x-cloak class="pointer-events-none absolute bottom-4 right-4 z-10 w-36 rounded-lg bg-white/95 px-3 py-2 text-xs text-slate-700 shadow-sm"
+          <div x-show="differenceMapOn && !photoActive" x-cloak class="pointer-events-none absolute bottom-4 right-4 z-10 w-36 rounded-lg bg-white/95 px-3 py-2 text-xs text-slate-700 shadow-sm"
                role="img" aria-label="Normal yönündeki fark. Mavi eksi dört milimetre, beyaz sıfır, kırmızı artı dört milimetre.">
             <div class="h-2 rounded-full bg-linear-to-r from-[#2563eb] via-white to-[#dc2626] ring-1 ring-slate-200"></div>
             <div class="mt-1 flex justify-between tabular-nums"><span>−4</span><span>0</span><span>+4 mm</span></div>
           </div>
 
-          <div x-show="layout === 'split'" class="pointer-events-none absolute inset-0 grid grid-cols-2">
+          <div x-show="!photoActive && layout === 'split'" class="pointer-events-none absolute inset-0 grid grid-cols-2">
             <div class="border-r border-gray-400/60 pt-4 text-center">
               <span class="rounded-lg bg-white/90 px-2 py-1 text-xs font-semibold md:px-3 md:text-sm">Öncesi</span>
             </div>
@@ -212,14 +230,14 @@
               <span class="rounded-lg bg-white/90 px-2 py-1 text-xs font-semibold md:px-3 md:text-sm">Sonrası</span>
             </div>
           </div>
-          <div x-show="layout !== 'split'" class="pointer-events-none absolute inset-x-3 top-3 flex justify-between gap-2 text-xs font-semibold md:inset-x-4 md:top-4 md:text-sm">
-            <span x-show="layout === 'curtain'" class="rounded-lg bg-white/90 px-2 py-1 md:px-3">Öncesi</span>
+          <div x-show="!photoActive && layout !== 'split'" class="pointer-events-none absolute inset-x-3 top-3 flex justify-between gap-2 text-xs font-semibold md:inset-x-4 md:top-4 md:text-sm">
+            <span x-show="!photoActive && layout === 'curtain'" class="rounded-lg bg-white/90 px-2 py-1 md:px-3">Öncesi</span>
             <span class="ml-auto rounded-lg bg-white/90 px-2 py-1 md:px-3">Sonrası</span>
           </div>
-          <div x-show="layout === 'curtain'" x-cloak aria-hidden="true"
+          <div x-show="!photoActive && layout === 'curtain'" x-cloak aria-hidden="true"
                class="pointer-events-none absolute inset-y-0 z-10 w-px bg-slate-800/80 shadow-[0_0_0_1px_#ffffffa6]"
                :style="{ left: (curtainPosition * 100) + '%' }"></div>
-          <div x-show="layout === 'curtain'" x-cloak
+          <div x-show="!photoActive && layout === 'curtain'" x-cloak
                class="absolute top-1/2 z-10 flex size-11 -translate-x-1/2 -translate-y-1/2 touch-none cursor-ew-resize select-none items-center justify-center rounded-full focus-visible:outline-2 focus-visible:outline-blue-700 md:inset-y-0 md:h-auto md:translate-y-0"
                role="slider" tabindex="0" aria-label="Karşılaştırma perdesi" aria-valuemin="0" aria-valuemax="100"
                :aria-valuenow="Math.round(curtainPosition * 100)" :style="{ left: 'clamp(22px, ' + (curtainPosition * 100) + '%, calc(100% - 22px))' }"
@@ -234,7 +252,7 @@
           </div>
 
           <!-- Görünüm adı -->
-          <div class="pointer-events-none absolute bottom-4 left-4 rounded-lg bg-white/90 px-3 py-1 text-sm font-medium"
+          <div x-show="!photoActive" class="pointer-events-none absolute bottom-4 left-4 rounded-lg bg-white/90 px-3 py-1 text-sm font-medium"
                x-text="viewLabel"></div>
 
           <!-- Sürükle-bırak katmanı -->
@@ -249,10 +267,35 @@
 
           <div class="mb-3 grid grid-cols-3 gap-2" role="group" aria-label="Karşılaştırma düzeni">
             <template x-for="mode in layouts" :key="mode.id">
-              <button type="button" @click="setLayout(mode.id)" :aria-pressed="layout === mode.id"
-                      :class="layout === mode.id ? 'bg-blue-600 text-white' : 'bg-gray-100 hover:bg-gray-200'"
+              <button type="button" @click="setLayout(mode.id)" :aria-pressed="!photoActive && layout === mode.id"
+                      :class="!photoActive && layout === mode.id ? 'bg-blue-600 text-white' : 'bg-gray-100 hover:bg-gray-200'"
                       class="rounded-lg px-2 py-2 text-sm font-medium" x-text="mode.label"></button>
             </template>
+          </div>
+          <button type="button" x-show="photoViews.length" x-cloak @click="openPhotoComparison(photoSlot || undefined)"
+                  :aria-pressed="photoActive"
+                  class="mb-3 w-full rounded-lg bg-gray-100 px-2 py-2 text-sm font-medium hover:bg-gray-200 aria-pressed:bg-blue-600 aria-pressed:text-white">Fotoğrafla karşılaştır</button>
+          <div x-show="photoActive" x-cloak class="mb-3 space-y-3 rounded-lg border border-gray-200 p-3 text-sm">
+            <label class="block font-medium">Fotoğraf
+              <select class="mt-1 block min-h-10 w-full rounded-lg border border-gray-300 px-2"
+                      x-model="photoSlot" @change="openPhotoComparison($event.target.value)">
+                <template x-for="view in photoViews" :key="view.id">
+                  <option :value="view.id" x-text="view.label"></option>
+                </template>
+              </select>
+            </label>
+            <label class="block font-medium">
+              Model opaklığı <span class="tabular-nums" x-text="photoOpacity + '%'"></span>
+              <input type="range" min="0" max="100" x-model.number="photoOpacity" class="mt-1 block w-full" />
+            </label>
+            <label class="flex min-h-8 items-center gap-2">
+              <input type="checkbox" :checked="photoWireframe" @change="setPhotoWireframe($event.target.checked)" />
+              Kenar çizgileri
+            </label>
+            <label class="flex min-h-8 items-center gap-2">
+              <input type="checkbox" x-model="photoShowAnchors" />
+              Çapa noktaları
+            </label>
           </div>
           <button type="button" @click="toggleDifferenceMap()" :aria-pressed="differenceMapOn" :disabled="!info.vertexCount"
                   class="mb-3 w-full rounded-lg border border-gray-200 px-2 py-2 text-sm font-medium hover:bg-gray-100 aria-pressed:border-blue-300 aria-pressed:bg-blue-50 disabled:opacity-50">Fark haritası</button>
