@@ -1,0 +1,18 @@
+# GPU'suz makine (D'nin laptopu, yedek makine): requirements.txt ile aynı sürümler, torch'suz.
+# Kurulum: py -3.11 -m venv .venv ; .venv\Scripts\python -m pip install -r requirements-cpu.txt
+# torch gerekirse (A'nın oturtması): requirements.txt'deki torch satırlarını "+cu128" olmadan kurun.
+numpy==2.4.6
+scipy==1.17.1
+mediapipe==1.3.0
+# opencv-python AYRICA KURMAYIN: mediapipe opencv-contrib-python getiriyor, ikisi aynı cv2'yi ezer.
+opencv-contrib-python==5.1.0.95
+pillow==13.0.0
+pillow_heif==1.9.0
+imageio-ffmpeg==0.8.2
+trimesh==5.2.2
+open3d==0.20.0
+xatlas==0.0.11
+fastapi==0.165.2
+starlette==1.10.0
+uvicorn[standard]==0.55.0
+python-multipart==0.0.34
