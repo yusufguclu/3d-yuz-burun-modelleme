@@ -112,6 +112,18 @@ export class Viewer {
     this._render()
   }
 
+  renderNextFrame() {
+    return new Promise((resolve, reject) => requestAnimationFrame(() => {
+      try {
+        this._resize()
+        this._tick()
+        resolve()
+      } catch (error) {
+        reject(error)
+      }
+    }))
+  }
+
   _render() {
     const { renderer, width, height } = this
     const split = this.layout === 'split'

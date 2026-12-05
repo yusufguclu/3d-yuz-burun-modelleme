@@ -165,7 +165,8 @@ export class NoseDeformer {
       if (!value || !Number.isFinite(value)) continue
       this.values[tool.id] = value
       const distance = value * MM
-      const angle = value * Math.PI / 180
+      // Yüz +Z'ye baktığı için pozitif slider değeri ucu +Y'ye kaldırır.
+      const angle = -value * Math.PI / 180
       const sin = tool.type === 'rotate' ? Math.sin(angle) : 0
       const cosMinusOne = tool.type === 'rotate' ? Math.cos(angle) - 1 : 0
 
