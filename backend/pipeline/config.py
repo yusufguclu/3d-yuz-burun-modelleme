@@ -1,0 +1,66 @@
+"""Ortak sabitler: klasörler, yuvalar, yaw eşikleri, güvenli mod.
+
+Tüm ekip bu dosyadaki sabitlere uyar; bir eşik değişecekse burada değişir.
+"""
+from __future__ import annotations
+
+import os
+from pathlib import Path
+
+APP_VERSION = "v0.1-dev"
+
+# --- Klasörler -------------------------------------------------------------
+BACKEND_DIR = Path(__file__).resolve().parent.parent
+REPO_ROOT = BACKEND_DIR.parent
+
+# Üretilen modeller: /outputs/{id}/... olarak sunulur (.gitignore'da).
+OUTPUT_ROOT = REPO_ROOT / "outputs"
+# Yüklenen ham dosyalar: hiçbir zaman sunulmaz (.gitignore'daki workspace/ altında).
+# data/ bilerek kullanılmıyor: orada ekibin test çekimleri durur ve purge onu silmemeli.
+UPLOAD_ROOT = REPO_ROOT / "workspace" / "uploads"
+
+ASSETS_DIR = REPO_ROOT / "assets"
+TEMPLATE_GLB = ASSETS_DIR / "flame_base.glb"  # A'nın Adım 0 dosyası
+FRONTEND_DIST = REPO_ROOT / "frontend" / "dist"
+
+MODELS_DIR = BACKEND_DIR / "models"
+FACE_LANDMARKER_TASK = MODELS_DIR / "face_landmarker.task"
+# Kapatma anahtarı: BURUN_LANDMARKER=0 → yüz noktaları hiç çalışmaz (kontrolsüz devam).
+LANDMARKER_ENABLED = os.environ.get("BURUN_LANDMARKER", "1").strip() != "0"
+
+# --- Girdi -----------------------------------------------------------------
+IMAGE_EXTS = {".heic", ".heif", ".jpg", ".jpeg", ".png", ".webp"}
+VIDEO_EXTS = {".mov", ".mp4", ".m4v"}
+# Yüz noktaları için görüntünün uzun kenarı en çok bu kadar (hız için, PLAN 9. bölüm).
+LANDMARK_MAX_SIDE = 1280
+
+# --- Yuvalar ---------------------------------------------------------------
+SLOTS = ["front", "right45", "left45", "right90", "left90", "video"]
+SLOT_LABELS_TR = {
+    "front": "Ön",
+    "right45": "Sağ 45°",
+    "left45": "Sol 45°",
+    "right90": "Sağ 90° (profil)",
+    "left90": "Sol 90° (profil)",
+    "video": "Video",
+}
+
+# Yaw eşikleri (derece, mutlak değer). 15–25 arası "ara bölge": en yakın yuvaya
+# atanır ve uyarı döner.
+YAW_FRONT_MAX = 15.0
+YAW_DIAGONAL_MIN = 25.0
+YAW_DIAGONAL_MAX = 60.0  # bunun üstü profil (90)
+
+# SAĞ-SOL İŞARETİ — TEK YER BURASI.
+# Ham yaw MediaPipe dönüşüm matrisinden gelir: atan2(R[0,2], R[2,2]).
+# YAW_SIGN ile çarpıldıktan sonra POZİTİF yaw = "sağ" yuvaları (right45/right90).
+# "Sağ" = kişinin KENDİ sağı (kişi başını kendi sağına çevirir; kamera sol yanağı görür).
+# DOĞRULANDI (5 Ara, gerçek fotoğraf): kişi kendi sağına dönünce ham yaw −46,5° çıktı,
+# bu yüzden işaret −1. "Sağ"ın anlamı ekipçe değişirse yalnız bu sayı +1 yapılır.
+YAW_SIGN = -1.0
+
+# --- Güvenli mod -----------------------------------------------------------
+# Açıkken: siluet ve video kapalı; yalnız nokta oturtma + ön ağırlıklı doku (PLAN 9. bölüm).
+# Ortam değişkeni BURUN_SAFE_MODE=1 ya da `python app.py --safe-mode`; istek başına da
+# /api/reconstruct formunda safe_mode=true gönderilebilir.
+SAFE_MODE = os.environ.get("BURUN_SAFE_MODE", "0").strip().lower() in {"1", "true", "yes", "evet"}

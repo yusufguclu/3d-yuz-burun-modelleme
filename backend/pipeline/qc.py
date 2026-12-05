@@ -1,0 +1,215 @@
+"""Kalite kontrol ve yuva tahmini (F2).
+
+Mesajlar Türkçe ve teknik olmayan dilde. Tek engelleyici durum: ön fotoğrafta yüz yok.
+Diğer her şey uyarıdır; kullanıcı "Yine de devam et" diyebilir.
+Eşikler kaba; Faz 2'de ekip fotoğraflarıyla ayarlanacak (TODO).
+"""
+from __future__ import annotations
+
+import numpy as np
+
+from . import config, landmarks
+from .io import iter_video_frames, resize_max_side
+
+# Kaba eşikler (TODO: ekip fotoğraflarıyla ayarla)
+MIN_IMAGE_SIDE = 640
+MIN_FACE_HEIGHT_FRAC = 0.20
+DARK_MEAN = 60
+BRIGHT_MEAN = 205
+BLUR_LAPLACE_VAR = 60.0
+SMILE_MAX = 0.5
+JAW_OPEN_MAX = 0.35
+
+
+def warn(code: str, message: str) -> dict:
+    return {"code": code, "message": message}
+
+
+def slot_from_yaw(yaw: float) -> tuple[str, dict | None]:
+    """Yaw (derece, YAW_SIGN uygulanmış) → yuva. Ara bölgede uyarı da döner."""
+    a = abs(yaw)
+    side = "right" if yaw > 0 else "left"
+    if a < config.YAW_FRONT_MAX:
+        return "front", None
+    if a < config.YAW_DIAGONAL_MIN:  # 15–25 ara bölge: en yakına ata
+        mid = (config.YAW_FRONT_MAX + config.YAW_DIAGONAL_MIN) / 2
+        slot = "front" if a < mid else f"{side}45"
+        return slot, warn(
+            "angle_between",
+            "Baş açısı ön ile çapraz arasında kaldı. Ön fotoğrafta kameraya tam bakın, "
+            "çapraz fotoğrafta başınızı biraz daha çevirin.",
+        )
+    if a <= config.YAW_DIAGONAL_MAX:
+        return f"{side}45", None
+    return f"{side}90", None
+
+
+def _face_crop(rgb: np.ndarray, face: landmarks.Face) -> np.ndarray:
+    h, w = rgb.shape[:2]
+    x0, y0, x1, y1 = face.bbox
+    xa, xb = max(0, int(x0 * w)), min(w, int(np.ceil(x1 * w)))
+    ya, yb = max(0, int(y0 * h)), min(h, int(np.ceil(y1 * h)))
+    if xb - xa < 8 or yb - ya < 8:
+        return rgb
+    return rgb[ya:yb, xa:xb]
+
+
+def _blur_score(crop: np.ndarray) -> float:
+    """Laplace varyansı; yüz bölgesi sabit boyuta (256 px yükseklik) ölçeklenerek."""
+    import cv2
+
+    gray = cv2.cvtColor(crop, cv2.COLOR_RGB2GRAY)
+    scale = 256.0 / max(1, gray.shape[0])
+    gray = cv2.resize(gray, (max(1, round(gray.shape[1] * scale)), 256), interpolation=cv2.INTER_AREA)
+    return float(cv2.Laplacian(gray, cv2.CV_64F).var())
+
+
+def analyze_image(rgb: np.ndarray, slot_hint: str | None = None) -> dict:
+    """Tek görüntü için yuva tahmini, yaw ve uyarılar.
+
+    `rgb` EXIF döndürmesi uygulanmış tam çözünürlüklü görüntü olmalı.
+    """
+    h, w = rgb.shape[:2]
+    out: dict = {
+        "width": int(w),
+        "height": int(h),
+        "face_found": False,
+        "face_count": 0,
+        "slot_guess": None,
+        "yaw": None,
+        "pitch": None,
+        "roll": None,
+        "blocking": False,
+        "error": None,
+        "warnings": [],
+        "metrics": {},
+    }
+    W = out["warnings"]
+
+    if max(h, w) < MIN_IMAGE_SIDE:
+        W.append(warn("small_image", "Fotoğrafın çözünürlüğü düşük. Mümkünse telefonun ana kamerasıyla yeniden çekin."))
+
+    small, _ = resize_max_side(rgb, config.LANDMARK_MAX_SIDE)
+    try:
+        faces = landmarks.detect(small)
+    except RuntimeError:
+        W.append(warn("qc_unavailable", "Yüz kontrolü şu an çalışmıyor; fotoğraf kontrol edilmeden kullanılacak."))
+        out["metrics"]["landmarker"] = landmarks.load_error()
+        return out
+
+    out["face_count"] = len(faces)
+    if not faces:
+        # Ekip kararı: yalnız kullanıcı dosyayı "Ön" yerine koyduysa engel. İpucusuz dosya
+        # profil olabilir; asıl engel /api/reconstruct'taki küme kuralı (422).
+        if slot_hint == "front":
+            out["blocking"] = True
+            out["error"] = (
+                "Bu fotoğrafta yüz bulunamadı. Ön fotoğrafta yüzünüz kameraya dönük, "
+                "aydınlık ve kadrajın büyük kısmında olmalı. Lütfen yeniden çekin."
+            )
+        else:
+            W.append(warn(
+                "no_face",
+                "Bu fotoğrafta yüz bulunamadı. Tam yandan (profil) çekimde bu olabilir; "
+                "fotoğrafın doğru yuvada olduğundan emin olun.",
+            ))
+        return out
+
+    face = faces[0]
+    out["face_found"] = True
+    out["_face"] = face  # akış için; JSON'a girmez, çağıran çıkarır
+    if len(faces) > 1:
+        W.append(warn("multiple_faces", "Fotoğrafta birden fazla yüz var. Karede yalnız bir kişi olmalı."))
+
+    if face.yaw is not None:
+        out["yaw"] = round(face.yaw, 1)
+        out["pitch"] = round(face.pitch, 1)
+        out["roll"] = round(face.roll, 1)
+        slot, wmsg = slot_from_yaw(face.yaw)
+        out["slot_guess"] = slot
+        if wmsg:
+            W.append(wmsg)
+        if slot_hint and slot_hint != "video" and slot_hint != slot:
+            W.append(warn(
+                "slot_mismatch",
+                f"Bu fotoğraf “{config.SLOT_LABELS_TR[slot]}” açısına benziyor ama "
+                f"“{config.SLOT_LABELS_TR.get(slot_hint, slot_hint)}” yerine kondu. Yer değiştirmek ister misiniz?",
+            ))
+
+    x0, y0, x1, y1 = face.bbox
+    face_h = y1 - y0
+    out["metrics"]["face_height_frac"] = round(face_h, 3)
+    if face_h < MIN_FACE_HEIGHT_FRAC:
+        W.append(warn("face_small", "Yüz karede çok küçük. Kameraya yaklaşın ya da yakınlaştırmadan çekin."))
+
+    crop = _face_crop(small, face)
+    luma = float(np.mean(crop @ np.array([0.299, 0.587, 0.114])))
+    out["metrics"]["face_brightness"] = round(luma, 1)
+    if luma < DARK_MEAN:
+        W.append(warn("dark", "Fotoğraf karanlık. Daha aydınlık bir yerde, yüzünüz ışığa dönük çekin."))
+    elif luma > BRIGHT_MEAN:
+        W.append(warn("bright", "Fotoğraf çok parlak. Doğrudan güçlü ışıktan uzak durun."))
+
+    blur = _blur_score(crop)
+    out["metrics"]["blur_score"] = round(blur, 1)
+    if blur < BLUR_LAPLACE_VAR:
+        W.append(warn("blurry", "Fotoğraf bulanık. Telefonu sabit tutup yeniden çekin."))
+
+    bs = face.blendshapes
+    smile = max(bs.get("mouthSmileLeft", 0.0), bs.get("mouthSmileRight", 0.0))
+    jaw = bs.get("jawOpen", 0.0)
+    out["metrics"]["smile"] = round(smile, 2)
+    out["metrics"]["jaw_open"] = round(jaw, 2)
+    if smile > SMILE_MAX or jaw > JAW_OPEN_MAX:
+        W.append(warn("not_neutral", "Yüz ifadesi nötr değil. Ağız kapalı, gülümsemeden çekin."))
+
+    return out
+
+
+# --- Video -----------------------------------------------------------------
+
+YAW_BUCKET_DEG = 15.0
+YAW_BUCKET_LIMIT = 75.0
+
+
+def analyze_video(path, fps: float = 3.0, max_frames: int = 120) -> dict:
+    """Videodan kare örnekler; kare başına yaw ve 15°'lik kovalarda en keskin kareleri seçer.
+
+    Dönen `selected` listesi: [{"t": sn, "yaw": derece, "bucket": merkez, "sharpness": skor}].
+    Kareler bellekte tutulmaz; pipeline aynı zamanlarla yeniden okur (TODO Faz 1).
+    """
+    out: dict = {"sampled": 0, "with_face": 0, "yaws": [], "selected": [], "warnings": [],
+                 "width": None, "height": None}
+    best: dict[int, dict] = {}
+    detector_ok = True
+    for t, frame in iter_video_frames(path, fps=fps, max_frames=max_frames):
+        out["sampled"] += 1
+        out["height"], out["width"] = int(frame.shape[0]), int(frame.shape[1])
+        if not detector_ok:
+            continue
+        try:
+            faces = landmarks.detect(frame)
+        except RuntimeError:
+            detector_ok = False
+            out["warnings"].append(warn("qc_unavailable", "Yüz kontrolü şu an çalışmıyor; video kontrol edilmeden kullanılacak."))
+            continue
+        if not faces or faces[0].yaw is None:
+            continue
+        f = faces[0]
+        out["with_face"] += 1
+        out["yaws"].append(round(f.yaw, 1))
+        if abs(f.yaw) > YAW_BUCKET_LIMIT + YAW_BUCKET_DEG / 2:
+            continue
+        b = int(round(f.yaw / YAW_BUCKET_DEG))
+        sharp = _blur_score(_face_crop(frame, f))
+        if b not in best or sharp > best[b]["sharpness"]:
+            best[b] = {"t": round(t, 2), "yaw": round(f.yaw, 1), "bucket": b * YAW_BUCKET_DEG,
+                       "sharpness": round(sharp, 1)}
+    out["selected"] = [best[k] for k in sorted(best)]
+    if out["yaws"]:
+        out["yaw_min"], out["yaw_max"] = min(out["yaws"]), max(out["yaws"])
+    if detector_ok and out["sampled"] and not out["with_face"]:
+        out["warnings"].append(warn("no_face_video", "Videoda yüz bulunamadı. Yüzünüz kadrajda olacak şekilde yeniden çekin."))
+    elif detector_ok and out["yaws"] and max(abs(y) for y in out["yaws"]) < 45:
+        out["warnings"].append(warn("video_narrow", "Videoda baş yeterince yana dönmüyor. Başınızı yavaşça iki yana tam profile kadar çevirin."))
+    return out

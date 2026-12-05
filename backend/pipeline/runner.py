@@ -1,0 +1,188 @@
+"""/api/reconstruct akışı: girdi → noktalar → geometri (A) → doku (B) → dışa aktarma.
+
+Her aşama süre ölçer ve hata yakalar; hata olursa kullanıcıya Türkçe uyarı eklenir ve
+bir sonraki aşama geri düşüşle devam eder. Tek engelleyici durum: ön fotoğrafta yüz yok.
+"""
+from __future__ import annotations
+
+import logging
+import shutil
+import time
+import traceback
+from contextlib import contextmanager
+from datetime import datetime, timezone
+
+from . import config, export, fit, io, landmarks, nose, qc, texture
+from .context import Context, Geometry, View
+
+log = logging.getLogger("burun.runner")
+
+
+class BlockingError(Exception):
+    """Kullanıcının düzeltmesi gereken durum (HTTP 422)."""
+
+
+class StageTimer:
+    def __init__(self, ctx: Context):
+        self.ctx = ctx
+        self.times: dict[str, float] = {}
+        self.failed: list[str] = []
+
+    @contextmanager
+    def stage(self, name: str, user_message: str | None = None):
+        """Süre ölçer; BlockingError dışındaki hataları yutar ve uyarı ekler."""
+        t0 = time.perf_counter()
+        try:
+            yield
+        except BlockingError:
+            raise
+        except Exception as exc:
+            self.failed.append(name)
+            self.ctx.debug.setdefault("errors", {})[name] = f"{type(exc).__name__}: {exc}"
+            log.error("aşama %s hata verdi:\n%s", name, traceback.format_exc())
+            if user_message:
+                self.ctx.warnings.append(qc.warn(f"stage_{name}", user_message))
+        finally:
+            self.times[name] = round((time.perf_counter() - t0) * 1000.0, 1)
+
+
+def _public_view(v: View) -> dict:
+    q = {k: val for k, val in v.qc.items() if not k.startswith("_")}
+    return {
+        "index": v.index, "filename": v.filename, "kind": v.kind,
+        "slot": v.slot, "slot_label": config.SLOT_LABELS_TR.get(v.slot or "", None),
+        "slot_source": v.slot_source, "yaw": q.get("yaw"),
+        "width": q.get("width"), "height": q.get("height"),
+        "face_found": q.get("face_found"), "warnings": q.get("warnings", []),
+        "frames": v.frames,
+    }
+
+
+def run(views: list[View], ctx: Context) -> dict:
+    t_all = time.perf_counter()
+    timer = StageTimer(ctx)
+    geometry = Geometry()
+    tex = None
+    try:
+        # 1) Girdi ---------------------------------------------------------
+        with timer.stage("input", "Bazı dosyalar açılamadı."):
+            for v in views:
+                if v.kind != "image":
+                    continue
+                try:
+                    v.image = io.load_image(v.path)
+                except Exception as exc:
+                    ctx.debug.setdefault("unreadable", []).append(v.index)
+                    log.warning("dosya %d açılamadı: %s", v.index, exc)
+                    ctx.warnings.append(qc.warn(
+                        "unreadable", f"“{v.filename}” açılamadı; bu dosya atlandı."))
+            views[:] = [v for v in views if v.kind == "video" or v.image is not None]
+
+        # 2) Noktalar ve yuvalar ---------------------------------------------
+        with timer.stage("landmarks", "Yüz noktaları bulunamadı; genel şablon kullanılacak."):
+            detector = landmarks.available()
+            if not detector:
+                ctx.warnings.append(qc.warn(
+                    "qc_unavailable", "Yüz kontrolü şu an çalışmıyor; fotoğraflar kontrol edilmeden kullanıldı."))
+            for v in views:
+                if v.kind == "image":
+                    res = qc.analyze_image(v.image, slot_hint=v.slot)
+                    face = res.pop("_face", None)
+                    v.qc = res
+                    v.yaw = res.get("yaw")
+                    if face is not None:
+                        v.landmarks, v.transform = face.landmarks, face.transform
+                        v.pitch, v.roll = face.pitch, face.roll
+                    if v.slot is None and res.get("slot_guess"):
+                        v.slot, v.slot_source = res["slot_guess"], "auto"
+                elif v.kind == "video":
+                    v.slot, v.slot_source = "video", v.slot_source or "auto"
+                    if ctx.safe_mode:
+                        v.qc = {"skipped": "safe_mode"}
+                        continue
+                    try:
+                        res = qc.analyze_video(v.path)
+                        v.qc = {k: val for k, val in res.items() if k != "selected"}
+                        v.frames = res.get("selected", [])
+                    except Exception as exc:
+                        log.warning("video %d okunamadı: %s", v.index, exc)
+                        ctx.warnings.append(qc.warn(
+                            "video_unreadable", f"“{v.filename}” videosu okunamadı; video olmadan devam edildi."))
+
+            if detector:
+                fronts = [v for v in views if v.kind == "image" and v.slot == "front" and v.qc.get("face_found")]
+                if not fronts:
+                    any_face = any(v.qc.get("face_found") for v in views if v.kind == "image")
+                    raise BlockingError(
+                        "Karşıdan çekilmiş ön fotoğraf bulunamadı. Kameraya tam karşıdan baktığınız bir "
+                        "fotoğraf ekleyin ya da ön fotoğrafı elle “Ön” yerine koyun." if any_face else
+                        "Ön fotoğrafta yüz bulunamadı. Yüzünüz kameraya dönük, aydınlık ve kadrajın "
+                        "büyük kısmında olacak şekilde bir ön fotoğraf ekleyin.")
+                seen: dict[str, int] = {}
+                for v in views:
+                    if v.kind == "image" and v.slot:
+                        seen[v.slot] = seen.get(v.slot, 0) + 1
+                for slot, n in seen.items():
+                    if n > 1:
+                        ctx.warnings.append(qc.warn(
+                            "slot_duplicate",
+                            f"{n} fotoğraf aynı açıda görünüyor ({config.SLOT_LABELS_TR[slot]}). "
+                            "Gerekirse yuvaları elle düzeltin."))
+                for slot in ("right45", "left45"):
+                    if slot not in seen:
+                        ctx.warnings.append(qc.warn(
+                            f"missing_{slot}", f"{config.SLOT_LABELS_TR[slot]} fotoğrafı yok; burun derinliği daha az doğru olabilir."))
+
+        # 3) Geometri (A) ----------------------------------------------------
+        with timer.stage("geometry", "Kişiye özgü şekil çıkarılamadı; genel kafa şablonu gösteriliyor."):
+            g = fit.fit_geometry(views, ctx)
+            if g is not None:
+                geometry = g
+                if not ctx.safe_mode:
+                    geometry = nose.refine_nose(geometry, views, ctx)
+
+        # 4) Doku (B) --------------------------------------------------------
+        with timer.stage("texture", "Doku oluşturulamadı; model dokusuz gösteriliyor."):
+            tex = texture.bake_texture(views, geometry, ctx)
+
+        # 5) Dışa aktarma ----------------------------------------------------
+        exported = None
+        with timer.stage("export", "Model dosyası yazılırken sorun oldu; yedek model kullanıldı."):
+            exported = export.export_model(geometry, tex, ctx)
+        if exported is None:  # son çare: yer tutucu
+            export.write_placeholder_glb(ctx.out_dir / "model.glb")
+            geometry.source = "placeholder"
+    finally:
+        for v in views:  # büyük dizileri bırak
+            v.image = None
+
+    total_ms = round((time.perf_counter() - t_all) * 1000.0, 1)
+    base = f"/outputs/{ctx.model_id}"
+    response = {
+        "model_id": ctx.model_id,
+        "app_version": config.APP_VERSION,
+        "model_url": f"{base}/model.glb",
+        "model_json_url": f"{base}/model.json",
+        "geometry_source": geometry.source,   # fit | template | placeholder
+        "textured": bool(tex and tex.png_path),
+        "safe_mode": ctx.safe_mode,
+        "units": {"file": "m", "ui_length": "mm", "ui_angle": "deg"},
+        "stage_times_ms": timer.times,
+        "total_ms": total_ms,
+        "warnings": ctx.warnings,
+        "views": [_public_view(v) for v in views],
+        "anchors": geometry.anchors,
+        "cameras": geometry.cameras,
+        "metrics": geometry.metrics,
+        "created_at": datetime.now(timezone.utc).astimezone().isoformat(timespec="seconds"),
+    }
+    try:
+        export.write_model_json(ctx.out_dir / "model.json", response)
+    except Exception:
+        log.error("model.json yazılamadı:\n%s", traceback.format_exc())
+    return response
+
+
+def cleanup_work_dir(ctx: Context) -> None:
+    """Yüklenen ham dosyaları istek bitince sil (gizlilik)."""
+    shutil.rmtree(ctx.work_dir, ignore_errors=True)

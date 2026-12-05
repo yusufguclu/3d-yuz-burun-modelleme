@@ -1,0 +1,13 @@
+# Python 3.11, yalnız CPU. Sürümler 5 Ara 2026'da Windows'ta kurulup denendi.
+fastapi==0.165.2
+starlette==1.10.0
+uvicorn==0.55.0
+python-multipart==0.0.34
+numpy==2.4.6
+# opencv-python yerine contrib: mediapipe zaten opencv-contrib-python istiyor; ikisi
+# birlikte kurulunca aynı cv2 klasörüne yazıp çakışıyor. contrib, opencv-python'u kapsar.
+opencv-contrib-python==5.1.0.95
+mediapipe==1.3.0
+pillow==13.0.0
+pillow-heif==1.9.0
+imageio-ffmpeg==0.8.2
