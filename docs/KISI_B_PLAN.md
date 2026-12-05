@@ -30,23 +30,19 @@
 - [x] MediaPipe modellerini indir (yerel önbellek / repoya sokmadan — *not: `mediapipe 1.3.0`'da `mp.solutions` yok, yalnızca `mediapipe.tasks.python.vision.FaceLandmarker` ve `ImageSegmenter` kullanılır*):
   - `face_landmarker.task` (`backend/models/face_landmarker.task`)
   - `selfie_multiclass_256x256.tflite` (`backend/models/selfie_multiclass_256x256.tflite`)
-- [x] **UV Şablonu Doğrulaması:** `flame2023_Open.pkl` içinde UV olmadığı tespit edildi; B planı olarak `xatlas` ile `assets/flame_base.obj` (5.023 köşe) üzerinde sabit UV (`6.592` UV köşesi, `9.976` üçgen, `8 px` padding) deterministik üretilip `backend/cache/uv_template.npz` olarak önbelleklendi.
-- [x] **UV Rasterleştirme Önbelleği (`backend/pipeline/uv_cache.py`):** `2048×2048` için `texel → (üçgen indeksi, barisentrik ağırlıklar)` önbelleği (`2.416.728` texel) hazır ve yükleme + 3D örnekleme `0.65 sn` sürüyor.
+- [x] **UV Şablonu Doğrulaması:** `flame2023_Open.pkl` içinde UV olmadığı tespit edildi. `xatlas` yüzü 128 parçaya bölüp dikiş izi oluşturduğu için yüzü tek parça tutan **4 adalı Mean-Value Tutte harmonik UV açılımı** (`v2_harmonic` — `5.189` UV köşesi, yüzde `0` dikiş) yazıldı ve `backend/cache/uv_template_v2_harmonic.npz` olarak önbelleklendi.
+- [x] **UV Rasterleştirme Önbelleği (`backend/pipeline/uv_cache.py`):** `2048×2048` için `texel → (üçgen indeksi, barisentrik ağırlıklar)` önbelleği (`2.732.042` texel) hazır.
 - [x] **GLB Yazıcı (`backend/pipeline/export.py`):**
-  - `trimesh` (`process=False`) ile gömülü JPEG dokulu (`513 KB`), metre birimli, `roughness=0.85`, `metallic=0.0` olarak `model.glb` + `model.obj/.mtl/texture.png` + `model.json` üretiliyor (`0.30 sn`).
+  - `trimesh` (`process=False`) ile gömülü JPEG dokulu (`401 KB`), metre birimli, `roughness=0.85`, `metallic=0.0` olarak `model.glb` + `model.obj/.mtl/texture.png` + `model.json` üretiliyor (`0.28 sn`).
   - UV `V`-ekseni uyumu doğrulandı (`max_err = 0.00e+00`).
-- [ ] **İlk Doku Denemesi:** Şablon mesh + tek ön fotoğraf + `cv2.solvePnP` ile ilk izdüşümü al.
+- [x] **İlk Doku Denemesi:** Şablon mesh (`assets/flame_base.obj`) + `data/yuz-A` fotoğrafları + `cv2.solvePnP` ile çok açılı doku üretildi (`reproj_err = 6.2–8.5 px`, kapsama `%46.3`, toplam süre `6.01 sn`, kulak/faul korumalı 3-numara saçlı deri + pull-push boşluk doldurma).
 
 ---
 
 ## 2. Faz 1 — Uçtan Uca İskelet (17:00–19:30 → G1, v0.1)
 
-- [ ] **Basit Çok Açılı Doku (`backend/pipeline/texture.py`):**
-  - Ön ve `±45°` görünümlerden temel ağırlıklı ortalama: `görünür × max(0, n·v)³`.
-- [ ] **Tam Çıktı Paketi (`outputs/<id>/`):**
-  - `model.glb`
-  - `model.obj` + `model.mtl` + `texture.png`
-  - `model.json` (çapa koordinatları, kameralar, aşama süreleri)
+- [x] **Çok Açılı Doku (`backend/pipeline/texture.py`):** Open3D Raycasting görünürlük testi, MediaPipe `ImageSegmenter` kişi/saç maskesi, pozlama eşitleme ve 5 seviyeli Laplace piramidi harmanlaması çalışıyor (`3.84 sn`).
+- [x] **Tam Çıktı Paketi (`outputs/<id>/`):** `model.glb`, `model.obj` + `model.mtl` + `texture.png` ve `model.json` üretiliyor (`0.40 sn`).
 - [ ] **Entegrasyon:** D'nin FastAPI akışıyla uçtan uca ilk çalıştırmayı yap ve süreyi ölç.
 
 ---

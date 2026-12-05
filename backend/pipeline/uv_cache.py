@@ -1,12 +1,15 @@
-"""FLAME 5.023 köşeli şablon için sabit UV haritası ve texel rasterleştirme önbelleği.
+"""FLAME 5.023 köşeli şablon için dikişsiz (yüz tek parça) UV haritası ve raster önbelleği.
 
-Bu modül:
-1. `assets/flame_base.obj` üzerinden deterministik `xatlas` UV açılımını bir kez üretir
-   ve `backend/cache/uv_template.npz` dosyasına önbellekler.
-2. `size × size` (varsayılan 2048×2048) UV ızgarasındaki her geçerli texel için
-   üçgen indeksi ve barisentrik ağırlıkları (`backend/cache/uv_raster_<size>.npz`)
-   hesaplar; böylece deforme edilmiş herhangi bir 5.023 köşeli FLAME mesh'i
-   milisaniyeler içinde 3D texel konumlarına ve normallerine dönüştürülebilir.
+xatlas yüzü ~128 küçük adaya böldüğü için yüz ortasında dikiş izleri oluşturuyordu.
+Bu modül FLAME topolojisini yalnızca başın arkasından bölerek şu 4 temiz adaya açar:
+  1. Ön Yüz + Yanaklar + Burun + Kulaklar + Boyun Önü (tek parça, yüz üzerinde 0 dikiş)
+  2. Kafatası Arkası (saçlı arka bölge)
+  3. Sol Göz Küresi (ön + arka yarımküre)
+  4. Sağ Göz Küresi (ön + arka yarımküre)
+
+Ön/arka kafa adaları Floater Ortalama Değer Ağırlıklı (Mean Value) Tutte harmonik
+çözümüyle açılır; bu yöntem yüz üzerinde ters dönen/çakışan üçgen olmamasını
+matematiksel olarak garanti eder.
 """
 from __future__ import annotations
 
@@ -14,11 +17,13 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
-import xatlas
+import scipy.sparse as sp
+import scipy.sparse.linalg as spla
 
 ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_BASE_OBJ = ROOT / "assets" / "flame_base.obj"
 DEFAULT_CACHE_DIR = ROOT / "backend" / "cache"
+CACHE_VERSION = "v2_harmonic"
 
 
 @dataclass(frozen=True)
@@ -27,7 +32,7 @@ class UVTemplate:
 
     vmapping: np.ndarray  # (M,) uint32: UV köşesi -> FLAME köşesi (0..5022)
     uv_faces: np.ndarray  # (F, 3) uint32: UV köşelerine indeksler
-    uvs: np.ndarray  # (M, 2) float32: [0, 1] aralığında (u, v), v=0 alt / v=1 üst (OpenGL/OBJ)
+    uvs: np.ndarray       # (M, 2) float32: [0, 1] aralığında (u, v), v=0 alt / v=1 üst
     base_faces: np.ndarray  # (F, 3) uint32: orijinal 5023 köşe indeksleri
 
 
@@ -36,10 +41,10 @@ class UVRasterCache:
     """UV ızgarasındaki geçerli texel'ler için barisentrik rasterleştirme tablosu."""
 
     size: int
-    py: np.ndarray  # (N,) uint16: görüntü satırı (0 = üst, size-1 = alt)
-    px: np.ndarray  # (N,) uint16: görüntü sütunu (0 = sol, size-1 = sağ)
+    py: np.ndarray       # (N,) uint16: görüntü satırı (0 = üst, size-1 = alt)
+    px: np.ndarray       # (N,) uint16: görüntü sütunu (0 = sol, size-1 = sağ)
     tri_idx: np.ndarray  # (N,) int32: üçgen indeksi (0..F-1)
-    bary: np.ndarray  # (N, 3) float32: (w0, w1, w2) barisentrik ağırlıklar
+    bary: np.ndarray     # (N, 3) float32: (w0, w1, w2) barisentrik ağırlıklar
 
 
 def load_obj_geometry(obj_path: Path = DEFAULT_BASE_OBJ) -> tuple[np.ndarray, np.ndarray]:
@@ -68,15 +73,250 @@ def compute_vertex_normals(vertices: np.ndarray, faces: np.ndarray) -> np.ndarra
     return (normals / norms).astype(np.float32)
 
 
+def _split_connected_components(faces: np.ndarray, n_verts: int) -> list[set[int]]:
+    adj: list[set[int]] = [set() for _ in range(n_verts)]
+    for a, b, c in faces:
+        ia, ib, ic = int(a), int(b), int(c)
+        adj[ia].update((ib, ic))
+        adj[ib].update((ia, ic))
+        adj[ic].update((ia, ib))
+    vis = [False] * n_verts
+    comps: list[set[int]] = []
+    for i in range(n_verts):
+        if not vis[i]:
+            stack = [i]
+            vis[i] = True
+            comp: set[int] = set()
+            while stack:
+                u = stack.pop()
+                comp.add(u)
+                for w in adj[u]:
+                    if not vis[w]:
+                        vis[w] = True
+                        stack.append(w)
+            comps.append(comp)
+    comps.sort(key=len, reverse=True)
+    return comps
+
+
+def _solve_harmonic_disk(
+    verts_3d: np.ndarray,
+    tris: np.ndarray,
+    box: tuple[float, float, float, float],
+    flip_boundary: bool = False,
+    cap_inner_loops: bool = False,
+    is_front_face: bool = False,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Topolojik diski Mean-Value Tutte harmonik gömme ile [u0, v0, u1, v1] kutusuna açar."""
+    uniq = np.unique(tris)
+    g2l = np.full(len(verts_3d), -1, dtype=np.int32)
+    g2l[uniq] = np.arange(len(uniq), dtype=np.int32)
+    ltris = g2l[tris]
+
+    n_orig = len(uniq)
+    lv = verts_3d[uniq].astype(np.float64)
+
+    edges = np.vstack([ltris[:, [0, 1]], ltris[:, [1, 2]], ltris[:, [2, 0]]])
+    sedges = np.sort(edges, axis=1)
+    ue, cnt = np.unique(sedges, axis=0, return_counts=True)
+    be = ue[cnt == 1]
+
+    badj: dict[int, list[int]] = {}
+    for a, b in be:
+        badj.setdefault(int(a), []).append(int(b))
+        badj.setdefault(int(b), []).append(int(a))
+
+    vis: set[int] = set()
+    loops: list[list[int]] = []
+    for k in badj:
+        if k not in vis:
+            lp = [k]
+            vis.add(k)
+            prev = -1
+            cur = k
+            while True:
+                nxts = [w for w in badj[cur] if w != prev and w not in vis]
+                if not nxts:
+                    break
+                prev, cur = cur, nxts[0]
+                vis.add(cur)
+                lp.append(cur)
+            loops.append(lp)
+    loops.sort(key=len, reverse=True)
+    outer = loops[0]
+
+    n = n_orig
+    solve_tris = ltris
+    if cap_inner_loops and len(loops) > 1:
+        extra = []
+        for iloop in loops[1:]:
+            vid = n
+            n += 1
+            lv = np.vstack([lv, lv[iloop].mean(axis=0, keepdims=True)])
+            for j in range(len(iloop)):
+                extra.append([vid, iloop[j], iloop[(j + 1) % len(iloop)]])
+        solve_tris = np.vstack([ltris, np.asarray(extra, dtype=np.int32)])
+
+    op = lv[outer]
+    start_idx = int(np.argmax(op[:, 1] - 0.5 * np.abs(op[:, 0])))
+    outer = outer[start_idx:] + outer[:start_idx]
+    op = lv[outer]
+
+    ox = np.arctan2(op[:, 0], op[:, 2] - (-0.045))
+    if flip_boundary:
+        ox = np.arctan2(-op[:, 0], -(op[:, 2] - (-0.045)))
+    oy = op[:, 1]
+    area2 = float(np.sum(ox * np.roll(oy, -1) - np.roll(ox, -1) * oy))
+    sign = 1.0 if area2 > 0 else -1.0
+
+    seg_len = np.linalg.norm(np.roll(op, -1, axis=0) - op, axis=1)
+    seg_len = np.maximum(seg_len, 1e-4)
+    cum = np.concatenate([[0.0], np.cumsum(seg_len[:-1])])
+    frac = cum / float(np.sum(seg_len))
+    angles = np.pi * 0.5 + sign * (2.0 * np.pi * frac)
+
+    u0, v0, u1, v1 = box
+    cu, cv = 0.5 * (u0 + u1), 0.5 * (v0 + v1)
+    ru, rv = 0.5 * (u1 - u0), 0.5 * (v1 - v0)
+    b_uv = np.stack([cu + ru * np.cos(angles), cv + rv * np.sin(angles)], axis=1)
+
+    nbr_weights: list[dict[int, float]] = [{} for _ in range(n)]
+    for a, b, c in solve_tris:
+        for p, q, r in ((int(a), int(b), int(c)), (int(b), int(c), int(a)), (int(c), int(a), int(b))):
+            vp, vq, vr = lv[p], lv[q], lv[r]
+            epq = vq - vp
+            epr = vr - vp
+            len_pq = float(np.linalg.norm(epq))
+            len_pr = float(np.linalg.norm(epr))
+            if len_pq < 1e-9 or len_pr < 1e-9:
+                continue
+            cos_a = np.clip(float(np.dot(epq, epr)) / (len_pq * len_pr), -0.9999, 0.9999)
+            tan_half = float(np.sqrt((1.0 - cos_a) / (1.0 + cos_a)))
+            nbr_weights[p][q] = nbr_weights[p].get(q, 0.0) + tan_half / len_pq
+            nbr_weights[p][r] = nbr_weights[p].get(r, 0.0) + tan_half / len_pr
+
+    is_b = np.zeros(n, dtype=bool)
+    is_b[outer] = True
+    rows, cols, vals = [], [], []
+    for i in range(n):
+        if is_b[i]:
+            rows.append(i)
+            cols.append(i)
+            vals.append(1.0)
+        else:
+            total_w = 0.0
+            for j, w in nbr_weights[i].items():
+                w_safe = max(w, 1e-6)
+                rows.append(i)
+                cols.append(j)
+                vals.append(-w_safe)
+                total_w += w_safe
+            rows.append(i)
+            cols.append(i)
+            vals.append(max(total_w, 1e-6))
+
+    A = sp.csc_matrix((vals, (rows, cols)), shape=(n, n))
+    rhs = np.zeros((n, 2), dtype=np.float64)
+    rhs[outer] = b_uv
+    uv = spla.spsolve(A, rhs)[:n_orig]
+
+    if is_front_face:
+        x_corr = np.corrcoef(lv[:n_orig, 0], uv[:, 0])[0, 1]
+        y_corr = np.corrcoef(lv[:n_orig, 1], uv[:, 1])[0, 1]
+        if x_corr < 0:
+            uv[:, 0] = u0 + u1 - uv[:, 0]
+        if y_corr < 0:
+            uv[:, 1] = v0 + v1 - uv[:, 1]
+
+    return uniq.astype(np.uint32), ltris.astype(np.uint32), uv.astype(np.float32)
+
+
+def _unwrap_sphere_half(
+    verts_3d: np.ndarray,
+    tris: np.ndarray,
+    box_front: tuple[float, float, float, float],
+    box_back: tuple[float, float, float, float],
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Göz küresini ön/arka iki diske açar."""
+    uniq_all = np.unique(tris)
+    center = verts_3d[uniq_all].mean(axis=0)
+    radius = float(np.max(np.linalg.norm(verts_3d[uniq_all] - center[None, :], axis=1))) + 1e-6
+    is_front = np.mean(verts_3d[tris, 2], axis=1) >= center[2]
+
+    vm_list, tf_list, uv_list = [], [], []
+    offset = 0
+    for mask, box in ((is_front, box_front), (np.logical_not(is_front), box_back)):
+        sub_tris = tris[mask]
+        if len(sub_tris) == 0:
+            continue
+        u_idx = np.unique(sub_tris)
+        g2l = np.full(len(verts_3d), -1, dtype=np.int32)
+        g2l[u_idx] = np.arange(len(u_idx), dtype=np.int32)
+        lt = g2l[sub_tris] + offset
+        rel = (verts_3d[u_idx] - center[None, :]) / radius
+        u0, v0, u1, v1 = box
+        cu, cv = 0.5 * (u0 + u1), 0.5 * (v0 + v1)
+        ru, rv = 0.48 * (u1 - u0), 0.48 * (v1 - v0)
+        sub_uv = np.stack([cu + ru * rel[:, 0], cv + rv * rel[:, 1]], axis=1).astype(np.float32)
+        vm_list.append(u_idx.astype(np.uint32))
+        tf_list.append(lt.astype(np.uint32))
+        uv_list.append(sub_uv)
+        offset += len(u_idx)
+
+    return np.concatenate(vm_list), np.vstack(tf_list), np.vstack(uv_list)
+
+
+def _generate_seam_free_flame_uv(verts: np.ndarray, faces: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """FLAME 5.023 köşeli mesh için yüz üzerinde 0 dikişli 4 adalı UV düzeni üretir."""
+    comps = _split_connected_components(faces, len(verts))
+    head_set = comps[0]
+    head_mask = np.array([int(tri[0]) in head_set for tri in faces])
+    f_head = faces[head_mask]
+
+    theta = np.arctan2(verts[:, 0], verts[:, 2] - (-0.045))
+    is_front = np.mean(np.abs(theta[f_head]), axis=1) < 2.20
+    f_front = f_head[is_front]
+    f_back = f_head[~is_front]
+
+    vm_f, tf_f, uv_f = _solve_harmonic_disk(
+        verts, f_front, box=(0.025, 0.03, 0.765, 0.97),
+        flip_boundary=False, cap_inner_loops=True, is_front_face=True,
+    )
+    vm_b, tf_b, uv_b = _solve_harmonic_disk(
+        verts, f_back, box=(0.80, 0.34, 0.975, 0.96),
+        flip_boundary=True, cap_inner_loops=False, is_front_face=False,
+    )
+
+    vm_parts = [vm_f, vm_b]
+    tf_parts = [tf_f, tf_b + len(vm_f)]
+    uv_parts = [uv_f, uv_b]
+    offset = len(vm_f) + len(vm_b)
+
+    eye_boxes = [
+        ((0.80, 0.18, 0.88, 0.30), (0.89, 0.18, 0.97, 0.30)),
+        ((0.80, 0.03, 0.88, 0.15), (0.89, 0.03, 0.97, 0.15)),
+    ]
+    for e_i, e_set in enumerate(comps[1:3]):
+        e_mask = np.array([int(tri[0]) in e_set for tri in faces])
+        vm_e, tf_e, uv_e = _unwrap_sphere_half(verts, faces[e_mask], *eye_boxes[e_i])
+        vm_parts.append(vm_e)
+        tf_parts.append(tf_e + offset)
+        uv_parts.append(uv_e)
+        offset += len(vm_e)
+
+    return np.concatenate(vm_parts), np.vstack(tf_parts), np.vstack(uv_parts)
+
+
 def build_or_load_uv_template(
     base_obj: Path = DEFAULT_BASE_OBJ,
     cache_dir: Path = DEFAULT_CACHE_DIR,
     resolution: int = 2048,
     padding: int = 8,
 ) -> UVTemplate:
-    """Sabit UV şablonunu önbellekten yükler veya xatlas ile üretir."""
+    """Sabit dikişsiz UV şablonunu önbellekten yükler veya üretir."""
+    del resolution, padding
     cache_dir.mkdir(parents=True, exist_ok=True)
-    cache_path = cache_dir / "uv_template.npz"
+    cache_path = cache_dir / f"uv_template_{CACHE_VERSION}.npz"
 
     base_verts, base_faces = load_obj_geometry(base_obj)
 
@@ -89,20 +329,7 @@ def build_or_load_uv_template(
             base_faces=base_faces,
         )
 
-    atlas = xatlas.Atlas()
-    atlas.add_mesh(base_verts, base_faces)
-    chart_opts = xatlas.ChartOptions()
-    pack_opts = xatlas.PackOptions()
-    pack_opts.resolution = resolution
-    pack_opts.padding = padding
-    pack_opts.bilinear = True
-    atlas.generate(chart_options=chart_opts, pack_options=pack_opts)
-
-    vmapping, indices, uvs = atlas[0]
-    vmapping = np.asarray(vmapping, dtype=np.uint32)
-    uv_faces = np.asarray(indices, dtype=np.uint32)
-    uvs = np.asarray(uvs, dtype=np.float32)
-
+    vmapping, uv_faces, uvs = _generate_seam_free_flame_uv(base_verts, base_faces)
     np.savez_compressed(cache_path, vmapping=vmapping, uv_faces=uv_faces, uvs=uvs)
     return UVTemplate(
         vmapping=vmapping,
@@ -117,12 +344,9 @@ def build_or_load_uv_raster_cache(
     size: int = 2048,
     cache_dir: Path = DEFAULT_CACHE_DIR,
 ) -> UVRasterCache:
-    """`size × size` UV ızgarası için barisentrik rasterleştirme önbelleğini üretir/yükler.
-
-    Görüntü koordinatı: `py = 0` üst kenar (`v = 1`), `py = size - 1` alt kenar (`v = 0`).
-    """
+    """`size × size` UV ızgarası için barisentrik rasterleştirme önbelleğini üretir/yükler."""
     cache_dir.mkdir(parents=True, exist_ok=True)
-    cache_path = cache_dir / f"uv_raster_{size}.npz"
+    cache_path = cache_dir / f"uv_raster_{CACHE_VERSION}_{size}.npz"
 
     if cache_path.exists():
         data = np.load(cache_path)
@@ -137,10 +361,9 @@ def build_or_load_uv_raster_cache(
     uvs = uv_template.uvs
     faces = uv_template.uv_faces
 
-    # OpenGL/OBJ (v=0 alt) -> Görüntü pikseli (y=0 üst) dönüşümü
     px_coords = uvs[:, 0] * (size - 1)
     py_coords = (1.0 - uvs[:, 1]) * (size - 1)
-    tri_2d = np.stack([px_coords, py_coords], axis=-1)[faces]  # (F, 3, 2)
+    tri_2d = np.stack([px_coords, py_coords], axis=-1)[faces]
 
     tri_map = np.full((size, size), -1, dtype=np.int32)
     w0_map = np.zeros((size, size), dtype=np.float32)
@@ -203,8 +426,8 @@ def sample_texel_geometry(
     uv_verts = vertices_5023[uv_template.vmapping]
     uv_norms = normals_5023[uv_template.vmapping]
 
-    tris = uv_template.uv_faces[raster_cache.tri_idx]  # (N, 3)
-    b = raster_cache.bary  # (N, 3)
+    tris = uv_template.uv_faces[raster_cache.tri_idx]
+    b = raster_cache.bary
 
     pos = (
         b[:, 0:1] * uv_verts[tris[:, 0]]
