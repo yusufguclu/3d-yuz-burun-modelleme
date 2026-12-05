@@ -8,7 +8,7 @@ Her şey bu makinede çalışır; internete veri gitmez.
 ```powershell
 cd backend
 py -3.11 -m venv .venv
-.\.venv\Scripts\python -m pip install -r requirements.txt
+.\.venv\Scripts\python -m pip install -r requirements-cpu.txt   # GPU makinede requirements.txt (dosya başına bakın)
 .\.venv\Scripts\python scripts\download_models.py   # MediaPipe Face Landmarker (~3,7 MB) -> models/
 ```
 
@@ -96,8 +96,9 @@ Güvenli modda video kullanılmaz. Ön fotoğraf yoksa videonun yüzlü ön kare
 | --- | --- | --- |
 | `pipeline/fit.py` | A | `fit_geometry(views, ctx) -> Geometry \| None` |
 | `pipeline/nose.py` | A | `refine_nose(geometry, views, ctx) -> Geometry` (güvenli modda çağrılmaz) |
-| `pipeline/texture.py` | B | `bake_texture(views, geometry, ctx) -> Texture \| None` |
-| `pipeline/export.py` | B | `export_model(geometry, texture, ctx)` |
+| `pipeline/texture.py` | B | `blend_multiview_texture(...)` hazır; akışa bağlanması için `bake_texture(views, geometry, ctx) -> Texture` (`Texture.rgb`) eklenmeli |
+| `pipeline/export.py` | B | `export_textured_model(...)`: geometri (`vertices`) ve doku (`rgb`) varsa akış bunu çağırır |
+| `pipeline/fallback.py` | D | Şablon (`assets/flame_base.glb`) ya da yer tutucu GLB |
 
 Veri tipleri `pipeline/context.py`'de. Her aşama `pipeline/runner.py` içinde süre ölçümü ve try/except ile sarılı:
 bir aşama hata verirse uyarı eklenir ve akış geri düşüşle sürer. `pipeline/` içindeki dosyaları betik olarak

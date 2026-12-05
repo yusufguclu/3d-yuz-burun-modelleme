@@ -7,12 +7,17 @@ from __future__ import annotations
 
 import logging
 import shutil
+from pathlib import Path
 import time
 import traceback
 from contextlib import contextmanager
 from datetime import datetime, timezone
 
-from . import config, export, fit, io, landmarks, nose, qc, texture
+import json
+
+# A/B modülleri (texture, export) ağır bağımlılık getirir (open3d, trimesh); aşama içinde
+# geç içe aktarılır ki eksik paket sunucuyu düşürmesin, yalnız o aşama geri düşsün.
+from . import config, fallback, fit, io, landmarks, nose, qc
 from .context import Context, Geometry, View
 
 log = logging.getLogger("burun.runner")
@@ -188,14 +193,31 @@ def run(views: list[View], ctx: Context) -> dict:
 
         # 4) Doku (B) --------------------------------------------------------
         with timer.stage("texture", "Doku oluşturulamadı; model dokusuz gösteriliyor."):
-            tex = texture.bake_texture(views, geometry, ctx)
+            if geometry.vertices is None:
+                ctx.debug["texture"] = "geometri yok (şablon): doku atlandı"
+            else:
+                from . import texture  # B
+                bake = getattr(texture, "bake_texture", None)
+                if bake is None:
+                    ctx.debug["texture"] = "texture.bake_texture(views, geometry, ctx) henüz yok"
+                else:
+                    tex = bake(views, geometry, ctx)
 
         # 5) Dışa aktarma ----------------------------------------------------
         exported = None
         with timer.stage("export", "Model dosyası yazılırken sorun oldu; yedek model kullanıldı."):
-            exported = export.export_model(geometry, tex, ctx)
+            if geometry.vertices is not None and tex is not None and tex.rgb is not None:
+                from . import export  # B: dokulu GLB + OBJ/MTL/PNG + model.json
+                paths = export.export_textured_model(
+                    ctx.out_dir, ctx.model_id, geometry.vertices, tex.rgb, cameras=geometry.cameras)
+                b_meta = json.loads(Path(paths["json"]).read_text(encoding="utf-8"))
+                geometry.anchors = geometry.anchors or b_meta.get("anchors", {})
+                ctx.debug["export_meta"] = {k: b_meta.get(k) for k in ("axes", "topology")}
+                exported = {"glb": paths["glb"], "source": geometry.source}
+            else:
+                exported = fallback.export_model(geometry, tex, ctx)
         if exported is None:  # son çare: yer tutucu
-            export.write_placeholder_glb(ctx.out_dir / "model.glb")
+            fallback.write_placeholder_glb(ctx.out_dir / "model.glb")
             geometry.source = "placeholder"
     finally:
         for v in views:  # büyük dizileri bırak
@@ -209,7 +231,7 @@ def run(views: list[View], ctx: Context) -> dict:
         "model_url": f"{base}/model.glb",
         "model_json_url": f"{base}/model.json",
         "geometry_source": geometry.source,   # fit | template | placeholder
-        "textured": bool(tex and tex.png_path),
+        "textured": bool(tex is not None and (tex.rgb is not None or tex.png_path)),
         "safe_mode": ctx.safe_mode,
         "units": {"file": "m", "ui_length": "mm", "ui_angle": "deg"},
         "stage_times_ms": timer.times,
@@ -222,7 +244,7 @@ def run(views: list[View], ctx: Context) -> dict:
         "created_at": datetime.now(timezone.utc).astimezone().isoformat(timespec="seconds"),
     }
     try:
-        export.write_model_json(ctx.out_dir / "model.json", response)
+        fallback.write_model_json(ctx.out_dir / "model.json", response)
     except Exception:
         log.error("model.json yazılamadı:\n%s", traceback.format_exc())
     return response

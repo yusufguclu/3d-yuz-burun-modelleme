@@ -49,6 +49,7 @@ class Geometry:
 class Texture:
     """B'nin çıktısı."""
     png_path: Path | None = None
+    rgb: np.ndarray | None = None  # (H, W, 3) uint8 UV dokusu; export.export_textured_model'e gider
     metrics: dict[str, Any] = field(default_factory=dict)
 
 

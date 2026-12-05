@@ -19,6 +19,10 @@ __pycache__/
 *.pyc
 .venv/
 venv/
+backend/models/
+backend/cache/
+*.task
+*.tflite
 
 # Node
 node_modules/

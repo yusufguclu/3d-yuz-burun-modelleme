@@ -1,120 +1,198 @@
-"""DIŞA AKTARMA — Kişi B'nin giriş noktası (+ D'nin yer tutucu GLB'si).
-
-G1 davranışı: A bir mesh verdiyse onu, yoksa assets/flame_base.glb'yi, o da yoksa
-outputs/{id}/ içine üretilen yer tutucu kafayı model.glb olarak yazar.
-Yer tutucu ASLA assets/ altına yazılmaz (orası A'nın dosyası ve Vite'ın publicDir'i).
-
-TODO(B): dokulu GLB, model.obj + .mtl + texture.png.
-"""
+"""Dokulu 3D kafa modeli (GLB, OBJ+MTL+PNG) ve çapa sözleşmesi (model.json) dışa aktarıcısı."""
 from __future__ import annotations
 
+from datetime import datetime, timezone
+from io import BytesIO
 import json
-import shutil
-import struct
 from pathlib import Path
+from typing import Any
 
 import numpy as np
+from PIL import Image
+import trimesh
+from trimesh.visual import TextureVisuals
+from trimesh.visual.material import PBRMaterial
 
-from . import config
-from .context import Context, Geometry, Texture
+from .uv_cache import (
+    ROOT,
+    UVTemplate,
+    build_or_load_uv_template,
+    compute_vertex_normals,
+)
 
+DEFAULT_ANCHORS_PATH = ROOT / "assets" / "flame_anchors.json"
 
-def export_model(geometry: Geometry, texture: Texture | None, ctx: Context) -> dict:
-    """outputs/{id}/model.glb yazar. Hangi kaynağın kullanıldığını döner."""
-    dst = ctx.out_dir / "model.glb"
-    if geometry.glb_path and Path(geometry.glb_path).exists():
-        if Path(geometry.glb_path).resolve() != dst.resolve():
-            shutil.copyfile(geometry.glb_path, dst)
-        source = geometry.source
-    elif config.TEMPLATE_GLB.exists():
-        shutil.copyfile(config.TEMPLATE_GLB, dst)
-        source = "template"
-    else:
-        write_placeholder_glb(dst)
-        source = "placeholder"
-    geometry.source = source
-    return {"glb": dst, "source": source}
-
-
-def write_model_json(path: Path, payload: dict) -> None:
-    path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
-
-
-# --- Yer tutucu kafa ---------------------------------------------------------
-
-def placeholder_mesh(lat: int = 32, lon: int = 48):
-    """Kafa boyutunda elipsoid + küçük burun çıkıntısı. Metre, Y yukarı, +Z ileri."""
-    rx, ry, rz = 0.075, 0.11, 0.095
-    th = np.linspace(0, np.pi, lat + 1)          # Y ekseninden kutup açısı
-    ph = np.linspace(-np.pi, np.pi, lon + 1)     # Y etrafında; 0 = +Z (yüz)
-    T, P = np.meshgrid(th, ph, indexing="ij")
-    x = rx * np.sin(T) * np.sin(P)
-    y = ry * np.cos(T)
-    z = rz * np.sin(T) * np.cos(P)
-    # Burun: yüzün önünde, ortanın biraz altında Gauss çıkıntı
-    d2 = ((T - np.pi * 0.55) / 0.12) ** 2 + (P / 0.12) ** 2
-    z = z + 0.022 * np.exp(-d2)
-    pos = np.stack([x, y, z], -1).reshape(-1, 3).astype(np.float32)
-    uv = np.stack([(P + np.pi) / (2 * np.pi), T / np.pi], -1).reshape(-1, 2).astype(np.float32)
-
-    idx = []
-    for i in range(lat):
-        for j in range(lon):
-            a = i * (lon + 1) + j
-            b = (i + 1) * (lon + 1) + j
-            idx += [a, b, a + 1, a + 1, b, b + 1]
-    tri = np.array(idx, dtype=np.uint32).reshape(-1, 3)
-    # Dejenere (kutup) üçgenleri at
-    v = pos[tri]
-    fn = np.cross(v[:, 1] - v[:, 0], v[:, 2] - v[:, 0])
-    area = np.linalg.norm(fn, axis=1)
-    tri, fn = tri[area > 1e-12], fn[area > 1e-12]
-    # Dışa bakan sarım (CCW) garanti
-    centers = pos[tri].mean(1)
-    if np.mean(np.einsum("ij,ij->i", fn, centers)) < 0:
-        tri = tri[:, [0, 2, 1]]
-        fn = -fn
-    nrm = np.zeros_like(pos)
-    for k in range(3):
-        np.add.at(nrm, tri[:, k], fn)
-    nrm /= np.maximum(np.linalg.norm(nrm, axis=1, keepdims=True), 1e-12)
-    return pos, nrm.astype(np.float32), uv, tri
+# Ayberk'in assets/flame_anchors.json dosyasıyla birebir uyumlu bölünmemiş FLAME (0..5022) indeksleri
+DEFAULT_ANCHOR_VERTICES: dict[str, int] = {
+    "glabella": 3540,
+    "nasion": 3572,
+    "rhinion": 3561,
+    "supratip": 3508,
+    "pronasale": 3564,
+    "columella": 3571,
+    "subnasale": 3551,
+    "labrale_superius": 3543,
+    "dorsum_r": 2802,
+    "dorsum_l": 1685,
+    "alar_crest_r": 2763,
+    "alar_crest_l": 1646,
+    "alar_base_r": 2747,
+    "alar_base_l": 1611,
+}
 
 
-def write_placeholder_glb(path: Path) -> None:
-    pos, nrm, uv, tri = placeholder_mesh()
-    blobs = [pos.tobytes(), nrm.tobytes(), uv.tobytes(), tri.astype(np.uint32).tobytes()]
-    views, offset = [], 0
-    for i, b in enumerate(blobs):
-        views.append({"buffer": 0, "byteOffset": offset, "byteLength": len(b),
-                      "target": 34963 if i == 3 else 34962})
-        offset += (len(b) + 3) & ~3
-    bin_data = b"".join(b + b"\0" * (((len(b) + 3) & ~3) - len(b)) for b in blobs)
-    gltf = {
-        "asset": {"version": "2.0", "generator": "burun-backend placeholder"},
-        "scene": 0,
-        "scenes": [{"nodes": [0]}],
-        "nodes": [{"mesh": 0, "name": "placeholder_head"}],
-        "meshes": [{"name": "placeholder_head", "primitives": [{
-            "attributes": {"POSITION": 0, "NORMAL": 1, "TEXCOORD_0": 2},
-            "indices": 3, "material": 0, "mode": 4}]}],
-        "materials": [{"name": "skin", "pbrMetallicRoughness": {
-            "baseColorFactor": [0.85, 0.68, 0.58, 1.0], "metallicFactor": 0.0, "roughnessFactor": 0.8}}],
-        "accessors": [
-            {"bufferView": 0, "componentType": 5126, "count": len(pos), "type": "VEC3",
-             "min": pos.min(0).tolist(), "max": pos.max(0).tolist()},
-            {"bufferView": 1, "componentType": 5126, "count": len(nrm), "type": "VEC3"},
-            {"bufferView": 2, "componentType": 5126, "count": len(uv), "type": "VEC2"},
-            {"bufferView": 3, "componentType": 5125, "count": int(tri.size), "type": "SCALAR"},
-        ],
-        "bufferViews": views,
-        "buffers": [{"byteLength": len(bin_data)}],
-        "extras": {"placeholder": True, "units": "m"},
+def load_anchor_indices(anchors_path: Path = DEFAULT_ANCHORS_PATH) -> dict[str, int]:
+    """Bölünmemiş FLAME çapa köşe indekslerini yükler (dosya yoksa yerleşik tabloyu kullanır)."""
+    if anchors_path.exists():
+        raw = json.loads(anchors_path.read_text(encoding="utf-8"))
+        anchors = raw.get("anchors", {})
+        parsed = {k: int(v["vertex"]) for k, v in anchors.items() if isinstance(v, dict) and "vertex" in v}
+        if parsed:
+            return parsed
+    return dict(DEFAULT_ANCHOR_VERTICES)
+
+
+def compute_anchor_coordinates(
+    vertices_5023: np.ndarray,
+    anchor_indices: dict[str, int] | None = None,
+) -> dict[str, list[float]]:
+    """5.023 köşeli kişiye özel mesh üzerinden çapa 3D koordinatlarını (metre) çıkarır."""
+    indices = anchor_indices if anchor_indices is not None else load_anchor_indices()
+    return {
+        name: [round(float(x), 6) for x in vertices_5023[idx]]
+        for name, idx in indices.items()
     }
-    js = json.dumps(gltf, separators=(",", ":")).encode("utf-8")
-    js += b" " * (((len(js) + 3) & ~3) - len(js))
-    total = 12 + 8 + len(js) + 8 + len(bin_data)
-    with open(path, "wb") as f:
-        f.write(struct.pack("<4sII", b"glTF", 2, total))
-        f.write(struct.pack("<I4s", len(js), b"JSON") + js)
-        f.write(struct.pack("<I4s", len(bin_data), b"BIN\0") + bin_data)
+
+
+def _encode_jpeg_image(texture_rgb: np.ndarray, quality: int = 92) -> Image.Image:
+    """NumPy RGB görüntüsünü trimesh GLB exporter'ın JPEG olarak gömeceği PIL nesnesine çevirir."""
+    pil_rgb = Image.fromarray(np.clip(texture_rgb, 0, 255).astype(np.uint8), mode="RGB")
+    buf = BytesIO()
+    pil_rgb.save(buf, format="JPEG", quality=quality, subsampling=0)
+    buf.seek(0)
+    jpeg_img = Image.open(buf)
+    jpeg_img.load()
+    return jpeg_img
+
+
+def write_obj_mtl_png(
+    out_dir: Path,
+    uv_verts: np.ndarray,
+    uv_normals: np.ndarray,
+    uvs: np.ndarray,
+    uv_faces: np.ndarray,
+    texture_rgb: np.ndarray,
+) -> tuple[Path, Path, Path]:
+    """model.obj, model.mtl ve texture.png dosyalarını yazar."""
+    obj_path = out_dir / "model.obj"
+    mtl_path = out_dir / "model.mtl"
+    png_path = out_dir / "texture.png"
+
+    Image.fromarray(np.clip(texture_rgb, 0, 255).astype(np.uint8), mode="RGB").save(png_path, format="PNG")
+
+    mtl_text = (
+        "# 3D Yüz ve Burun Modelleme\n"
+        "newmtl skin\n"
+        "Ka 1.000 1.000 1.000\n"
+        "Kd 1.000 1.000 1.000\n"
+        "Ks 0.050 0.050 0.050\n"
+        "Ns 10.0\n"
+        "d 1.0\n"
+        "illum 2\n"
+        "map_Kd texture.png\n"
+    )
+    mtl_path.write_text(mtl_text, encoding="utf-8")
+
+    lines = [
+        "# FLAME 2023 Open kişiye özel dokulu kafa (metre; +Y yukarı, +Z ileri, +X kişinin solu)",
+        "mtllib model.mtl",
+        "o head",
+        "usemtl skin",
+    ]
+    lines += [f"v {x:.6f} {y:.6f} {z:.6f}" for x, y, z in uv_verts]
+    lines += [f"vt {u:.6f} {v:.6f}" for u, v in uvs]
+    lines += [f"vn {x:.6f} {y:.6f} {z:.6f}" for x, y, z in uv_normals]
+    lines += [f"f {a}/{a}/{a} {b}/{b}/{b} {c}/{c}/{c}" for a, b, c in (uv_faces + 1)]
+    obj_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return obj_path, mtl_path, png_path
+
+
+def export_textured_model(
+    out_dir: Path,
+    model_id: str,
+    vertices_5023: np.ndarray,
+    texture_rgb: np.ndarray,
+    uv_template: UVTemplate | None = None,
+    cameras: dict[str, Any] | list[dict[str, Any]] | None = None,
+    stage_times: dict[str, float] | None = None,
+    roughness: float = 0.85,
+    metallic: float = 0.0,
+    jpeg_quality: int = 92,
+) -> dict[str, Path]:
+    """Dokulu GLB, OBJ+MTL+PNG ve model.json dosyalarını `out_dir` altına yazar."""
+    out_dir.mkdir(parents=True, exist_ok=True)
+    tpl = uv_template if uv_template is not None else build_or_load_uv_template()
+
+    verts_5023 = np.asarray(vertices_5023, dtype=np.float32)
+    if verts_5023.shape != (5023, 3):
+        raise ValueError(f"Beklenen mesh boyutu (5023, 3), gelen: {verts_5023.shape}")
+
+    normals_5023 = compute_vertex_normals(verts_5023, tpl.base_faces)
+    uv_verts = verts_5023[tpl.vmapping]
+    uv_normals = normals_5023[tpl.vmapping]
+
+    jpeg_img = _encode_jpeg_image(texture_rgb, quality=jpeg_quality)
+    material = PBRMaterial(
+        name="skin",
+        baseColorTexture=jpeg_img,
+        roughnessFactor=float(roughness),
+        metallicFactor=float(metallic),
+        doubleSided=False,
+    )
+    visual = TextureVisuals(uv=tpl.uvs, material=material)
+    mesh = trimesh.Trimesh(
+        vertices=uv_verts,
+        faces=tpl.uv_faces,
+        vertex_normals=uv_normals,
+        visual=visual,
+        process=False,
+    )
+
+    glb_path = out_dir / "model.glb"
+    glb_bytes = trimesh.exchange.gltf.export_glb(mesh, include_normals=True)
+    glb_path.write_bytes(glb_bytes)
+
+    obj_path, mtl_path, png_path = write_obj_mtl_png(
+        out_dir=out_dir,
+        uv_verts=uv_verts,
+        uv_normals=uv_normals,
+        uvs=tpl.uvs,
+        uv_faces=tpl.uv_faces,
+        texture_rgb=texture_rgb,
+    )
+
+    anchors = compute_anchor_coordinates(verts_5023)
+    model_meta = {
+        "model_id": model_id,
+        "units": {"mesh": "m", "tools": "mm", "angle": "deg"},
+        "axes": {"up": "+Y", "forward": "+Z", "left": "+X", "right": "-X"},
+        "topology": {
+            "flame_vertices": 5023,
+            "glb_vertices": int(len(uv_verts)),
+            "faces": int(len(tpl.uv_faces)),
+        },
+        "anchors": anchors,
+        "cameras": cameras if cameras is not None else {},
+        "stage_times": stage_times if stage_times is not None else {},
+        "created_at": datetime.now(timezone.utc).astimezone().isoformat(timespec="seconds"),
+    }
+    json_path = out_dir / "model.json"
+    json_path.write_text(json.dumps(model_meta, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+    return {
+        "glb": glb_path,
+        "obj": obj_path,
+        "mtl": mtl_path,
+        "texture": png_path,
+        "json": json_path,
+    }
