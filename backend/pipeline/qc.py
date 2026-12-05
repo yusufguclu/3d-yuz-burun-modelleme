@@ -177,6 +177,16 @@ YAW_BUCKET_LIMIT = 75.0
 PROFILE_CANDIDATE_MIN_YAW = 50.0
 
 
+def _put_profile(best: dict, side: str, t: float, sharp: float, frame, keep_images: bool) -> None:
+    key = ("profile", side)
+    if key in best and sharp <= best[key]["sharpness"]:
+        return
+    best[key] = {"t": round(t, 2), "yaw": None, "bucket": 90.0 if side == "right" else -90.0,
+                 "side": side, "face": False, "sharpness": round(sharp, 1)}
+    if keep_images and frame is not None:
+        best[key]["_image"] = frame.copy()
+
+
 def analyze_video(path, fps: float = 3.0, max_frames: int = 120, keep_images: bool = False) -> dict:
     """Videodan kare örnekler; kare başına yaw ve 15°'lik kovalarda en keskin kareleri seçer.
 
@@ -192,6 +202,7 @@ def analyze_video(path, fps: float = 3.0, max_frames: int = 120, keep_images: bo
     best: dict = {}
     detector_ok = True
     last_yaw: float | None = None
+    lead: dict | None = None  # ilk yüzlü kareden önceki en keskin yüzsüz kare
     for t, frame in iter_video_frames(path, fps=fps, max_frames=max_frames):
         out["sampled"] += 1
         out["height"], out["width"] = int(frame.shape[0]), int(frame.shape[1])
@@ -204,17 +215,20 @@ def analyze_video(path, fps: float = 3.0, max_frames: int = 120, keep_images: bo
             out["warnings"].append(warn("qc_unavailable", "Yüz kontrolü şu an çalışmıyor; video kontrol edilmeden kullanılacak."))
             continue
         if not faces or faces[0].yaw is None:
-            if last_yaw is not None and abs(last_yaw) >= PROFILE_CANDIDATE_MIN_YAW:
-                side = "right" if last_yaw > 0 else "left"
-                key = ("profile", side)
-                sharp = _blur_score(frame)  # yüz bölgesi yok: tüm kare
-                if key not in best or sharp > best[key]["sharpness"]:
-                    best[key] = {"t": round(t, 2), "yaw": None, "bucket": 90.0 if side == "right" else -90.0,
-                                 "side": side, "face": False, "sharpness": round(sharp, 1)}
-                    if keep_images:
-                        best[key]["_image"] = frame.copy()
+            sharp = _blur_score(frame)  # yüz bölgesi yok: tüm kare
+            if last_yaw is None:
+                # Video profilde başlıyor olabilir: tarafı ilk yüzlü karede belli olur.
+                if lead is None or sharp > lead["sharpness"]:
+                    lead = {"t": round(t, 2), "sharpness": round(sharp, 1),
+                            "_image": frame.copy() if keep_images else None}
+            elif abs(last_yaw) >= PROFILE_CANDIDATE_MIN_YAW:
+                _put_profile(best, "right" if last_yaw > 0 else "left", t, sharp, frame, keep_images)
             continue
         f = faces[0]
+        if last_yaw is None and lead is not None and abs(f.yaw) >= PROFILE_CANDIDATE_MIN_YAW:
+            _put_profile(best, "right" if f.yaw > 0 else "left", lead["t"], lead["sharpness"],
+                         lead["_image"], keep_images)
+        lead = None
         last_yaw = f.yaw
         out["with_face"] += 1
         out["yaws"].append(round(f.yaw, 1))
