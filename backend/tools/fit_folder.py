@@ -100,6 +100,7 @@ def main():
         info = scale.measure(vs, res.cameras, res.vertices)
         _, _, info = scale.apply(res.vertices, res.cameras, info)
         print(f"  iris ölçeği: IPD yakın {info.get('ipd_near_mm')} mm, uzak {info.get('ipd_far_mm')} mm "
+              f"(dikey çapla {info.get('ipd_far_mm_vertical')} mm) "
               f"(kullanılan: {info['used']}); FLAME IPD {info['ipd_model_mm']} mm -> ölçek {info['scale']}"
               + (f"; UYARI: {info['warning']}" if info.get("warning") else ""))
         write_obj(out / f"fit_{key}.obj", res.vertices, flame)
