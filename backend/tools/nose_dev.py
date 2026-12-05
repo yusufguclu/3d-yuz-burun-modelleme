@@ -36,7 +36,7 @@ def main():
     ap.add_argument("folder")
     args = ap.parse_args()
     folder = Path(args.folder)
-    out = ROOT / "outputs" / "debug" / folder.name
+    out = ROOT / "workspace" / "debug" / folder.name
     flame = get_flame()
     views = load_cache(folder)
     res = fit_multiview(views, flame)
@@ -44,6 +44,7 @@ def main():
     nb, fb = bands(verts)
     an = {k: int(x["vertex"]) for k, x in json.load(open(ROOT / "assets" / "flame_anchors.json", encoding="utf-8"))["anchors"].items()}
     modes = nose_modes.build(flame)
+    L = lambda vv, a, b: np.linalg.norm(vv[an[a]] - vv[an[b]]) * 1000  # noqa: E731
     mag = np.linalg.norm(modes.basis, axis=2).max(1) * 1000
     print(f"burun modları: {len(modes.sigma)}; birim α'da en büyük yer değiştirme (mm), ilk 8: {np.round(mag[:8], 1).tolist()}")
 
@@ -71,19 +72,32 @@ def main():
               f"burun noktası hatası {r['landmark_mm_mean']:.2f} mm, |α| {r['alpha_norm']:.2f}")
     print(f"  α: {np.round(alpha, 2).tolist()}  ({el:.1f} sn)")
     v2 = nose_modes.apply(verts, modes, alpha)
+    from pipeline import nose_free
+    t1 = time.perf_counter()
+    v3, frep = nose_free.fit(v2, flame, [p[:3] for p in profiles], lviews)
+    print(f"  serbest düzeltme ({time.perf_counter() - t1:.1f} sn):")
+    for k, r in frep.items():
+        if k.startswith("iter"):
+            print(f"    {k}: profil |fark| {r['profile_mm_mean']:.2f} mm (işaretli {r['profile_mm_signed']:+.2f}), "
+                  f"burun noktası {r['landmark_mm_mean']:.2f} mm, en büyük yer değiştirme {r['max_disp_mm']:.2f} mm")
+    print(f"    düzgünlük (Laplace) maks {frep['smoothness_mm_max']:.2f} mm")
+    dv3 = np.linalg.norm(v3 - v2, axis=1) * 1000
+    print(f"    burun dışı maks yer değiştirme {np.delete(dv3, modes.vertices).max():.3f} mm")
+    print(f"    ölçüler modlar → serbest: uç çıkıklığı {(v2[an['pronasale'], 2] - v2[an['subnasale'], 2]) * 1000:.1f} → "
+          f"{(v3[an['pronasale'], 2] - v3[an['subnasale'], 2]) * 1000:.1f} mm; rhinion Z {v2[an['rhinion'], 2] * 1000:.1f} → "
+          f"{v3[an['rhinion'], 2] * 1000:.1f} mm; kanat tabanı {L(v2, 'alar_base_l', 'alar_base_r'):.1f} → {L(v3, 'alar_base_l', 'alar_base_r'):.1f} mm")
     dv = np.linalg.norm(v2 - verts, axis=1) * 1000
-    L = lambda vv, a, b: np.linalg.norm(vv[an[a]] - vv[an[b]]) * 1000  # noqa: E731
     print(f"  burun köşe yer değiştirmesi maks {dv.max():.2f} mm; burun dışı maks {np.delete(dv, modes.vertices).max():.3f} mm")
     print(f"  ölçüler önce → sonra: uç çıkıklığı (pronasale-subnasale Z) {(verts[an['pronasale'], 2] - verts[an['subnasale'], 2]) * 1000:.1f} → "
           f"{(v2[an['pronasale'], 2] - v2[an['subnasale'], 2]) * 1000:.1f} mm; burun uzunluğu {L(verts, 'nasion', 'pronasale'):.1f} → "
           f"{L(v2, 'nasion', 'pronasale'):.1f} mm; kanat tabanı {L(verts, 'alar_base_l', 'alar_base_r'):.1f} → {L(v2, 'alar_base_l', 'alar_base_r'):.1f} mm; "
           f"rhinion Z {verts[an['rhinion'], 2] * 1000:.1f} → {v2[an['rhinion'], 2] * 1000:.1f} mm")
-    write_obj(out / "fit_nose.obj", v2, flame)
+    write_obj(out / "fit_nose.obj", v3, flame)
     for obs, cam, _, rgb in profiles:
         vis = rgb[..., ::-1].copy()
         for x, y in obs.contour.astype(int):
             cv2.circle(vis, (x, y), 1, (0, 0, 255), -1)
-        for vv, col in ((verts, (255, 120, 0)), (v2, (0, 200, 0))):
+        for vv, col in ((verts, (255, 120, 0)), (v2, (0, 200, 0)), (v3, (255, 0, 255))):
             mc, _ = silhouette._model_contour(vv, faces, cam.R, cam.t, cam.f, np.array([cam.cx, cam.cy]), obs.wh, obs.direction)
             s, r2, T = cam.sim
             for x, y in (s * mc @ r2.T + T).astype(int):

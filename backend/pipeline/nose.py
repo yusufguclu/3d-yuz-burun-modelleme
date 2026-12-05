@@ -7,8 +7,10 @@ Akış: oturtmadan (fit.py) sonra, dokudan önce çağrılır; güvenli modda ç
 2. Profil kamerası: burun ucu + kökü ile başlangıç, burun dışı konturda (kaş–burun kökü, dudak–çene)
    2B benzerlik ICP'si; yan açı ve eğim taranır. Burun dışı hata > MAX_CAM_MM ise görünüm atlanır.
 3. Burun modları (nose_modes.py): α, profil siluetı + oturtma kameralarındaki burun noktalarına oturtulur.
-4. Güvenlik: düzeltme profil farkını azaltmıyorsa uygulanmaz. Her şey metrics["nose"]'a yazılır.
-Anahtar: BURUN_NOSE=0 → burun ince ayarı kapalı.
+4. Serbest düzeltme (nose_free.py): modlardan sonra burun köşeleri doğrudan; Laplace yumuşaklık, simetri, ≤ 6 mm.
+5. Güvenlik: her adım profil farkını azaltmıyorsa uygulanmaz; serbest adım ayrıca burun noktaları
+   > FREE_MAX_LMK_WORSE mm kötüleşirse ya da düzgünlük > FREE_MAX_LAP_MM ise uygulanmaz. metrics["nose"].
+Anahtarlar: BURUN_NOSE=0 → burun ince ayarı kapalı; BURUN_NOSE_FREE=0 → yalnız serbest adım kapalı.
 """
 from __future__ import annotations
 
@@ -29,6 +31,8 @@ log = logging.getLogger("burun.nose")
 ASSETS = Path(__file__).resolve().parents[2] / "assets"
 MAX_CAM_MM = 2.5          # profil kamerasının burun dışı kontur hatası bundan büyükse görünüm atlanır
 MAX_BORDER = 0.05         # yüz konturunun bu oranı kare kenarındaysa görünüm atlanır
+FREE_MAX_LMK_WORSE = 0.3  # serbest adım burun noktalarını bundan fazla kötüleştirirse uygulanmaz (mm)
+FREE_MAX_LAP_MM = 1.5     # serbest adımın düzgünlük (Laplace) üst sınırı (mm); üstü = sivri/basamak riski
 
 
 @lru_cache(maxsize=1)
@@ -102,10 +106,33 @@ def refine_nose(geometry: Geometry, views: list[View], ctx: Context) -> Geometry
     rep.update({"alpha_norm": round(float(np.linalg.norm(alpha)), 3),
                 "profile_mm_before": round(first["profile_mm_mean"], 2), "profile_mm_after": round(last["profile_mm_mean"], 2),
                 "landmark_mm_before": round(first["landmark_mm_mean"] or 0, 2), "landmark_mm_after": round(last["landmark_mm_mean"] or 0, 2)})
+    v2 = verts
     if last["profile_mm_mean"] >= first["profile_mm_mean"]:
-        rep["reason"] = "düzeltme profil farkını azaltmadı; uygulanmadı"
+        rep["reason"] = "modlar profil farkını azaltmadı; uygulanmadı"
     else:
         v2 = nose_modes.apply(verts, modes, alpha)
+        rep["modes_applied"] = True
+    if os.environ.get("BURUN_NOSE_FREE", "1") != "0":
+        from . import nose_free
+
+        v3, frep = nose_free.fit(v2, flame, profiles, lviews)
+        f0, f1 = frep["iter0"], frep[f"iter{nose_free.ITERS}"]
+        free = {"profile_mm_before": round(f0["profile_mm_mean"], 2), "profile_mm_after": round(f1["profile_mm_mean"], 2),
+                "landmark_mm_before": round(f0["landmark_mm_mean"] or 0, 2), "landmark_mm_after": round(f1["landmark_mm_mean"] or 0, 2),
+                "smoothness_mm_max": round(frep["smoothness_mm_max"], 2), "max_disp_mm": round(f1["max_disp_mm"], 2)}
+        ok = (f1["profile_mm_mean"] < f0["profile_mm_mean"]
+              and (f1["landmark_mm_mean"] or 0) <= (f0["landmark_mm_mean"] or 0) + FREE_MAX_LMK_WORSE
+              and frep["smoothness_mm_max"] <= FREE_MAX_LAP_MM)
+        free["applied"] = bool(ok)
+        if ok:
+            v2 = v3
+        else:
+            free["reason"] = "güvenlik eşiği: profil iyileşmedi, burun noktaları kötüleşti ya da yüzey düzgün değil"
+            log.warning("serbest burun düzeltmesi kapatıldı: %s", free)
+        rep["free"] = free
+    if v2 is verts:
+        rep.setdefault("reason", "hiçbir adım uygulanmadı")
+    else:
         geometry.vertices = v2.astype(np.float32)
         geometry.anchors = {k: v2[i].round(6).tolist() for k, i in an.items()}
         rep["applied"] = True

@@ -34,7 +34,7 @@ def main():
     ap.add_argument("folder")
     args = ap.parse_args()
     folder = Path(args.folder)
-    out = ROOT / "outputs" / "debug" / folder.name
+    out = ROOT / "workspace" / "debug" / folder.name
     flame = get_flame()
     res = fit_multiview(load_cache(folder), flame)
     verts, faces = res.vertices, flame.faces_np

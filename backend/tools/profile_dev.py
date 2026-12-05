@@ -1,6 +1,6 @@
 """Geliştirme aracı (A): videodaki profil karelerinden siluet; yalnız SAYISAL özet yazar.
 
-Görseller yalnız yerelde outputs/debug/<klasör>/ altına (gitignore'da):
+Görseller yalnız yerelde workspace/debug/<klasör>/ altına (gitignore'da):
   profile_<taraf>.jpg : kare + kişi maskesi kenarı (yeşil) + ön kontur (kırmızı)
 
 Kullanım (repo kökünden):  python backend/tools/profile_dev.py data/yuz-tuna
@@ -44,7 +44,7 @@ def main():
     ap.add_argument("folder")
     args = ap.parse_args()
     folder = Path(args.folder)
-    out = ROOT / "outputs" / "debug" / folder.name
+    out = ROOT / "workspace" / "debug" / folder.name
     out.mkdir(parents=True, exist_ok=True)
     video = next(p for p in folder.iterdir() if p.suffix.lower() in {".mp4", ".mov", ".m4v"})
     for e in profile_frames(video):

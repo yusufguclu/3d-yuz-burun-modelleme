@@ -1,7 +1,7 @@
 """Geliştirme aracı (A): bir klasördeki fotoğraflara FLAME oturtur; yalnız SAYISAL özet yazar.
 
-Önce detect_landmarks.py çalışmış olmalı (outputs/debug/<klasör>/landmarks.npz).
-Görsel kontrol dosyaları yalnız yerelde, outputs/debug/<klasör>/ altına yazılır (gitignore'da):
+Önce detect_landmarks.py çalışmış olmalı (workspace/debug/<klasör>/landmarks.npz).
+Görsel kontrol dosyaları yalnız yerelde, workspace/debug/<klasör>/ altına yazılır (gitignore'da):
   overlay_<yuva>.jpg  : yeşil = MediaPipe noktası, kırmızı = oturtulmuş FLAME noktası, gri = mesh
   fit_<mod>.obj       : oturtulmuş kafa (UV'li; flame_base ile aynı topoloji)
 
@@ -22,7 +22,7 @@ from pipeline import scale  # noqa: E402
 
 
 def load_cache(folder: Path) -> list[FitView]:
-    d = np.load(ROOT / "outputs" / "debug" / folder.name / "landmarks.npz")
+    d = np.load(ROOT / "workspace" / "debug" / folder.name / "landmarks.npz")
     slots = sorted({k.split("__")[0] for k in d.files}, key=lambda s: (s != "front", s))
     out = []
     for s in slots:
@@ -88,7 +88,7 @@ def main():
     ap.add_argument("--device", default="cpu")
     args = ap.parse_args()
     folder = Path(args.folder)
-    out = ROOT / "outputs" / "debug" / folder.name
+    out = ROOT / "workspace" / "debug" / folder.name
     views = load_cache(folder)
     flame = get_flame(args.device)
     import torch

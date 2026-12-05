@@ -49,7 +49,7 @@ D işini bitirince siluet ve ±45° konturda bize katılır.
 
 **Uçtan uca (D'nin sunucusu, 127.0.0.1, 3 foto + video):** 12 görünüm (3 foto + 9 video karesi; 2 yüzsüz profil adayı oturtmaya girmiyor), burun hatası 0,74–1,3 mm, toplam **4,0–5,7 sn** (geometri 2,1–2,3 sn). torch 4 iş parçacığına sabit: 14 iş parçacığıyla sunucuda geometri 10,8 sn'ye çıkıyordu. GPU bu boyutta daha yavaş (4,3 sn, çağrı maliyeti).
 
-**Dikkat:** D'nin sunucusu açılışta `outputs/`'u temizliyor → `outputs/debug/` (nokta önbelleği, bindirmeler) gider; `detect_landmarks.py` + `fit_folder.py` ile yeniden üretilir. D yuva adlarını `right_45` biçimine çevirdi (bizim kod etkilenmiyor).
+**Dikkat:** D'nin sunucusu açılışta `outputs/`'u temizliyor; geliştirme araçlarının çıktıları bu yüzden artık `workspace/debug/<klasör>/` altında (gitignore'da, sunucu temizliği dokunmuyor). **Etkinlik sonunda `workspace/debug` elle silinmeli** (yüz görselleri içerir). D yuva adlarını `right_45` biçimine çevirdi (bizim kod etkilenmiyor).
 
 Adım 0 çıktılarının ayrıntısı: `assets/README.md`.
 
@@ -289,7 +289,13 @@ Süre: ısınmış ~1,1 sn (CPU), ısınma ~2,5 sn. Bölgeye göre en büyük ha
    - Akışta (12 görünüm): profil farkı 4,8 → **3,3 mm**, burun noktası 1,05 → 1,06 mm, en büyük yer değiştirme 2,2 mm. Toplam 21–24 sn (burun aşaması 6,4 sn — hızlandırılabilir; doku 12–13 sn).
    - Kalan ~3 mm → madde 6 (serbest düzeltme).
    - Geliştirme araçları: `profile_dev.py` (kontur), `profile_cam_dev.py` (kamera + burun farkı), `nose_dev.py` (modlar; `nose_fit_*.jpg`, `fit_nose.obj`).
-6. [ ] **Serbest burun düzeltmesi (modlardan sonra):** burun siluet köşelerini fotoğraf konturuna it. Cezalar: Laplace yumuşaklık + küçüklük ‖Δ‖². Varsayılan simetrik, |Δ| ≤ 6 mm, kenarda 0'a düşen ağırlık. **Ortalama kontur sapması eşiği aşarsa otomatik kapat ve logla.**
+6. [x] **Serbest burun düzeltmesi** — `backend/pipeline/nose_free.py`, `nose.py`'de modlardan sonra. Bilinmeyen: burun köşelerinin 3B yer değiştirmesi, uygulanan = kenar ağırlığı × δ (yanakla birleşimde basamak yok). Veri: profil siluetı + 3 fotoğrafta burun noktaları. Ceza: Laplace yumuşaklık (λ = 10), küçüklük, simetri (ayna köşeler, `nose_mask.json`). |Δ| ≤ 6 mm. 4 yineleme. Analitik izdüşüm türevleri.
+   - **λ seçimi (ölçüldü):** 30 → profil 1,45 / düzgünlük 0,51 mm; **10 → 1,41 / 0,75**; 3 → 1,42 / 2,11; 1 → 1,21 ama düzgünlük 4,8 mm ve 6 mm sınırına dayanıyor (dikenli → A5 riski).
+   - **Güvenlik:** profil iyileşmezse, burun noktaları > 0,3 mm kötüleşirse ya da düzgünlük > 1,5 mm ise uygulanmaz. Anahtar `BURUN_NOSE_FREE=0`.
+   - yuz-tuna geliştirme (3 foto): modlar 3,3 → 1,79, serbest → **1,41 mm**; burun noktası 1,16 → 0,93 mm; uç çıkıklığı 14,8 → 15,6 mm.
+   - **Akışta (12 görünüm):** 4,78 → modlar 3,32 → serbest **2,79 mm**; burun noktası 1,05 → **0,82 mm**; düzgünlük 1,08 mm; toplam yer değiştirme maks 3,4 mm. Toplam 24,6 sn (geometri 9,1, burun 7,9, doku 13,3).
+   - [ ] Akıştaki başlangıç farkı (4,78) geliştirmedekinden (3,30) neden büyük: 12 görünümlü oturtma (video kareleri) burnu mu geri çekiyor, yoksa video karesinin odak uzaklığı mı? İncele.
+   - Kalan sistematik sapma +0,6–0,8 mm (model hafif geride).
 7. [ ] **Önden düzeltme:** kanat tabanı genişliği ve burun orta hattının yanal sapması (ön fotoğraf noktalarından).
 8. [ ] **Bütünlük:** boyun deliğini kapat (alttan bakınca kafanın içi görünmesin), göz kürelerini koru; sivri/basamak/çatlak kontrolü.
 
