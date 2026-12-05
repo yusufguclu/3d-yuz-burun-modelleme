@@ -21,14 +21,13 @@ Kullanım (repo kökünden):
 import argparse
 import json
 import pickle
+import struct
 import sys
 from pathlib import Path
 
 import numpy as np
 
 ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(ROOT / "backend"))
-from pipeline.mesh_glb import split_seams, vertex_normals, write_glb  # noqa: E402
 PKL = ROOT / "assets" / "flame" / "flame2023_Open.pkl"
 OUT_OBJ = ROOT / "assets" / "flame_base.obj"
 OUT_GLB = ROOT / "assets" / "flame_base.glb"
@@ -60,6 +59,16 @@ def load_flame(path):
     return v, f
 
 
+def vertex_normals(v, f):
+    tri = v[f]
+    fn = np.cross(tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0])  # alanla ağırlıklı
+    n = np.zeros_like(v)
+    for i in range(3):
+        np.add.at(n, f[:, i], fn)
+    n /= np.linalg.norm(n, axis=1, keepdims=True).clip(1e-12)
+    return n.astype(np.float32)
+
+
 # ---------------------------------------------------------------- UV kaynakları
 
 def uv_from_file(path, f):
@@ -67,12 +76,8 @@ def uv_from_file(path, f):
     path = Path(path)
     if path.suffix == ".npz":
         d = np.load(path)
-        if {"uvs", "uv_faces", "vmapping"} <= set(d.files):  # B'nin uv_cache.py biçimi (ortak UV)
-            vt, ft = np.asarray(d["uvs"], np.float32), np.asarray(d["uv_faces"], np.int64)
-            fv = np.asarray(d["vmapping"], np.int64)[ft]
-        else:
-            vt, ft = np.asarray(d["vt"], np.float32), np.asarray(d["ft"], np.int64)
-            fv = np.asarray(d["f"], np.int64) if "f" in d.files else None
+        vt, ft = np.asarray(d["vt"], np.float32), np.asarray(d["ft"], np.int64)
+        fv = np.asarray(d["f"], np.int64) if "f" in d.files else None
     else:
         vt, ft, fv = [], [], []
         for ln in path.read_text().splitlines():
@@ -86,26 +91,8 @@ def uv_from_file(path, f):
                 ft.append([int(p[1]) - 1 for p in c])
         vt, ft, fv = np.asarray(vt, np.float32), np.asarray(ft, np.int64), np.asarray(fv, np.int64)
     if fv is not None and not np.array_equal(fv, f.astype(np.int64)):
-        ft = _reorder_to_flame(fv, ft, f.astype(np.int64))
+        sys.exit("UV dosyasının yüz sırası FLAME 2023 Open ile aynı değil; topoloji farklı olabilir")
     return vt, ft
-
-
-def _reorder_to_flame(fv, ft, f):
-    """UV dosyasının üçgenleri FLAME sırasında değilse (ör. B'nin UV'si adalara göre gruplu) FLAME
-    sırasına ve köşe dönüşüne getirir. Üçgen kümesi FLAME'inkiyle aynı değilse durur."""
-    index = {tuple(sorted(t)): i for i, t in enumerate(fv.tolist())}
-    out = np.empty_like(ft)
-    for i, tri in enumerate(f.tolist()):
-        j = index.get(tuple(sorted(tri)))
-        if j is None or len(index) != len(f):
-            sys.exit("UV dosyasının üçgenleri FLAME 2023 Open ile eşleşmiyor; topoloji farklı")
-        for r in range(3):  # aynı yönelimde döndür
-            if np.roll(fv[j], -r).tolist() == tri:
-                out[i] = np.roll(ft[j], -r)
-                break
-        else:
-            sys.exit(f"UV dosyasında {i}. üçgenin yönü FLAME'e ters")
-    return out
 
 
 def uv_from_xatlas(v, f):
@@ -243,6 +230,14 @@ def uv_from_hybrid(v, f):
     return vt, ft
 
 
+def split_seams(v, n, f, vt, ft):
+    """(FLAME köşesi, UV noktası) çiftlerini tekilleştirir: GLB/OBJ için dikişte köşe çoğaltma."""
+    pairs = np.stack([f.reshape(-1).astype(np.int64), ft.reshape(-1)], axis=1)
+    uniq, inv = np.unique(pairs, axis=0, return_inverse=True)
+    g2f = uniq[:, 0]
+    return v[g2f], n[g2f], vt[uniq[:, 1]], inv.reshape(-1, 3).astype(np.uint32), g2f
+
+
 # ---------------------------------------------------------------- yazıcılar
 
 def write_obj(path, v, n, f, vt=None, ft=None):
@@ -259,11 +254,60 @@ def write_obj(path, v, n, f, vt=None, ft=None):
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
+def write_glb(path, v, n, f, uv=None, flame_index=None):
+    blocks = [("idx", f.astype(np.uint32).tobytes()),
+              ("pos", v.astype(np.float32).tobytes()),
+              ("nrm", n.astype(np.float32).tobytes())]
+    if uv is not None:
+        # glTF UV kökeni sol üst: v' = 1 - v
+        blocks.append(("uv", np.stack([uv[:, 0], 1.0 - uv[:, 1]], 1).astype(np.float32).tobytes()))
+        blocks.append(("fid", flame_index.astype(np.float32).tobytes()))
+    views, offset, blob = [], 0, b""
+    for name, data in blocks:
+        views.append({"buffer": 0, "byteOffset": offset, "byteLength": len(data),
+                      "target": 34963 if name == "idx" else 34962})
+        blob += data
+        offset += len(data)  # hepsi 4 bayt katı
+    accessors = [
+        {"bufferView": 0, "componentType": 5125, "count": int(f.size), "type": "SCALAR"},
+        {"bufferView": 1, "componentType": 5126, "count": len(v), "type": "VEC3",
+         "min": v.min(0).tolist(), "max": v.max(0).tolist()},
+        {"bufferView": 2, "componentType": 5126, "count": len(n), "type": "VEC3"},
+    ]
+    attributes = {"POSITION": 1, "NORMAL": 2}
+    if uv is not None:
+        accessors.append({"bufferView": 3, "componentType": 5126, "count": len(uv), "type": "VEC2"})
+        accessors.append({"bufferView": 4, "componentType": 5126, "count": len(v), "type": "SCALAR"})
+        attributes.update({"TEXCOORD_0": 3, "_FLAME_INDEX": 4})
+    gltf = {
+        "asset": {"version": "2.0", "generator": "export_flame_base.py",
+                  "copyright": "FLAME 2023 Open, flame.is.tue.mpg.de, CC-BY-4.0"},
+        "scene": 0,
+        "scenes": [{"nodes": [0]}],
+        "nodes": [{"name": "flame_base", "mesh": 0}],
+        "meshes": [{"name": "flame_base", "primitives": [{
+            "attributes": attributes, "indices": 0, "material": 0}]}],
+        "materials": [{"name": "skin", "doubleSided": False, "pbrMetallicRoughness": {
+            "baseColorFactor": [0.85, 0.68, 0.58, 1.0], "metallicFactor": 0.0, "roughnessFactor": 0.6}}],
+        "buffers": [{"byteLength": len(blob)}],
+        "bufferViews": views,
+        "accessors": accessors,
+    }
+    js = json.dumps(gltf, separators=(",", ":")).encode()
+    js += b" " * (-len(js) % 4)
+    blob += b"\0" * (-len(blob) % 4)
+    total = 12 + 8 + len(js) + 8 + len(blob)
+    with open(path, "wb") as fh:
+        fh.write(struct.pack("<III", 0x46546C67, 2, total))
+        fh.write(struct.pack("<II", len(js), 0x4E4F534A) + js)
+        fh.write(struct.pack("<II", len(blob), 0x004E4942) + blob)
+
+
 def main():
     sys.stdout.reconfigure(encoding="utf-8")  # Windows konsolu (cp1252)
     ap = argparse.ArgumentParser()
     ap.add_argument("--uv", choices=["flame", "hybrid", "xatlas", "none"], default="none")
-    ap.add_argument("--uv-file", help="--uv flame için UV dosyası: .obj, vt/ft .npz ya da B'nin uv_template_*.npz'i")
+    ap.add_argument("--uv-file", help="--uv flame için UV'li şablon (.obj ya da .npz)")
     args = ap.parse_args()
 
     v, f = load_flame(PKL)
@@ -277,7 +321,7 @@ def main():
             if not args.uv_file:
                 sys.exit("--uv flame için --uv-file gerekli")
             vt, ft = uv_from_file(args.uv_file, f)
-            source = f"dosya: {Path(args.uv_file).name}"
+            source = f"FLAME UV ({Path(args.uv_file).name})"
         elif args.uv == "hybrid":
             vt, ft = uv_from_hybrid(v, f)
             source = f"hybrid: yüz (burun dahil) LSCM tek ada (yoğunluk x{FACE_DENSITY}), geri kalan xatlas; 2048, padding 8"

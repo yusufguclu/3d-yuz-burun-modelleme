@@ -1,6 +1,7 @@
 """Mesh yazıcıları (Kişi A): köşe normalleri, UV dikişinde köşe çoğaltma, GLB yazıcı.
 
-Hem `backend/tools/export_flame_base.py` (şablon) hem akış (`fit.py`: oturtulmuş kafa) kullanır.
+Akış (`fit.py`: oturtulmuş kafa) kullanır. `backend/tools/export_flame_base.py`'deki yazıcının kopyası;
+B'nin PR #7'siyle çakışmamak için ayrı tutuldu, PR #7 birleşince tek yere indirilebilir.
 GLB: metre, Y yukarı, +Z ileri; UV varsa TEXCOORD_0 ve `_FLAME_INDEX` (GLB köşesi -> FLAME köşesi).
 """
 from __future__ import annotations
