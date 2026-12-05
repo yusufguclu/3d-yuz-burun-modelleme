@@ -154,6 +154,7 @@ def export_textured_model(
         vertices=uv_verts,
         faces=tpl.uv_faces,
         vertex_normals=uv_normals,
+        vertex_attributes={"_FLAME_INDEX": tpl.vmapping.astype(np.float32)},
         visual=visual,
         process=False,
     )
