@@ -76,8 +76,12 @@ def uv_from_file(path, f):
     path = Path(path)
     if path.suffix == ".npz":
         d = np.load(path)
-        vt, ft = np.asarray(d["vt"], np.float32), np.asarray(d["ft"], np.int64)
-        fv = np.asarray(d["f"], np.int64) if "f" in d.files else None
+        if {"uvs", "uv_faces", "vmapping"} <= set(d.files):  # B'nin uv_cache.py biçimi (ortak UV)
+            vt, ft = np.asarray(d["uvs"], np.float32), np.asarray(d["uv_faces"], np.int64)
+            fv = np.asarray(d["vmapping"], np.int64)[ft]
+        else:
+            vt, ft = np.asarray(d["vt"], np.float32), np.asarray(d["ft"], np.int64)
+            fv = np.asarray(d["f"], np.int64) if "f" in d.files else None
     else:
         vt, ft, fv = [], [], []
         for ln in path.read_text().splitlines():
@@ -91,8 +95,26 @@ def uv_from_file(path, f):
                 ft.append([int(p[1]) - 1 for p in c])
         vt, ft, fv = np.asarray(vt, np.float32), np.asarray(ft, np.int64), np.asarray(fv, np.int64)
     if fv is not None and not np.array_equal(fv, f.astype(np.int64)):
-        sys.exit("UV dosyasının yüz sırası FLAME 2023 Open ile aynı değil; topoloji farklı olabilir")
+        ft = _reorder_to_flame(fv, ft, f.astype(np.int64))
     return vt, ft
+
+
+def _reorder_to_flame(fv, ft, f):
+    """UV dosyasının üçgenleri FLAME sırasında değilse (ör. B'nin UV'si adalara göre gruplu) FLAME
+    sırasına ve köşe dönüşüne getirir. Üçgen kümesi FLAME'inkiyle aynı değilse durur."""
+    index = {tuple(sorted(t)): i for i, t in enumerate(fv.tolist())}
+    out = np.empty_like(ft)
+    for i, tri in enumerate(f.tolist()):
+        j = index.get(tuple(sorted(tri)))
+        if j is None or len(index) != len(f):
+            sys.exit("UV dosyasının üçgenleri FLAME 2023 Open ile eşleşmiyor; topoloji farklı")
+        for r in range(3):  # aynı yönelimde döndür
+            if np.roll(fv[j], -r).tolist() == tri:
+                out[i] = np.roll(ft[j], -r)
+                break
+        else:
+            sys.exit(f"UV dosyasında {i}. üçgenin yönü FLAME'e ters")
+    return out
 
 
 def uv_from_xatlas(v, f):
@@ -307,7 +329,7 @@ def main():
     sys.stdout.reconfigure(encoding="utf-8")  # Windows konsolu (cp1252)
     ap = argparse.ArgumentParser()
     ap.add_argument("--uv", choices=["flame", "hybrid", "xatlas", "none"], default="none")
-    ap.add_argument("--uv-file", help="--uv flame için UV'li şablon (.obj ya da .npz)")
+    ap.add_argument("--uv-file", help="--uv flame için UV dosyası: .obj, vt/ft .npz ya da B'nin uv_template_*.npz'i")
     args = ap.parse_args()
 
     v, f = load_flame(PKL)
@@ -321,7 +343,7 @@ def main():
             if not args.uv_file:
                 sys.exit("--uv flame için --uv-file gerekli")
             vt, ft = uv_from_file(args.uv_file, f)
-            source = f"FLAME UV ({Path(args.uv_file).name})"
+            source = f"dosya: {Path(args.uv_file).name}"
         elif args.uv == "hybrid":
             vt, ft = uv_from_hybrid(v, f)
             source = f"hybrid: yüz (burun dahil) LSCM tek ada (yoğunluk x{FACE_DENSITY}), geri kalan xatlas; 2048, padding 8"
