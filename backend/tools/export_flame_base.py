@@ -306,11 +306,15 @@ def write_glb(path, v, n, f, uv=None, flame_index=None):
 def main():
     sys.stdout.reconfigure(encoding="utf-8")  # Windows konsolu (cp1252)
     ap = argparse.ArgumentParser()
-    ap.add_argument("--uv", choices=["flame", "hybrid", "xatlas", "none"], default="none")
+    ap.add_argument("--uv", choices=["flame", "hybrid", "xatlas", "json", "none"], default="none")
     ap.add_argument("--uv-file", help="--uv flame için UV'li şablon (.obj ya da .npz)")
     args = ap.parse_args()
 
-    v, f = load_flame(PKL)
+    if PKL.exists():
+        v, f = load_flame(PKL)
+    else:
+        from backend.pipeline.uv_cache import load_obj_geometry
+        v, f = load_obj_geometry(OUT_OBJ)
     n = vertex_normals(v, f)
     if args.uv == "none":
         write_obj(OUT_OBJ, v, n, f)
@@ -325,6 +329,11 @@ def main():
         elif args.uv == "hybrid":
             vt, ft = uv_from_hybrid(v, f)
             source = f"hybrid: yüz (burun dahil) LSCM tek ada (yoğunluk x{FACE_DENSITY}), geri kalan xatlas; 2048, padding 8"
+        elif args.uv == "json":
+            uv_data = json.loads(OUT_UV.read_text(encoding="utf-8"))
+            vt = np.asarray(uv_data["vt"], dtype=np.float32)
+            ft = np.asarray(uv_data["ft"], dtype=np.int64)
+            source = uv_data.get("source", "assets/flame_uv.json")
         else:
             vt, ft = uv_from_xatlas(v, f)
             source = "xatlas (2048, padding 8)"
@@ -333,8 +342,8 @@ def main():
         write_glb(OUT_GLB, gv, gn, gf, guv, g2f)
         OUT_UV.write_text(json.dumps({
             "source": source, "flame_vertices": int(len(v)), "faces": int(len(f)),
-            "uv_count": int(len(vt)), "glb_vertices": int(len(gv)),
-            "vt": np.round(vt, 6).tolist(), "ft": ft.tolist(), "glb_to_flame": g2f.tolist(),
+            "uv_count": int(len(guv)), "glb_vertices": int(len(gv)),
+            "vt": np.round(guv, 6).tolist(), "ft": gf.tolist(), "glb_to_flame": g2f.tolist(),
         }, separators=(",", ":")), encoding="utf-8")
         print(f"UV kaynağı: {source}")
         print(f"{len(v)} FLAME köşesi, {len(vt)} UV noktası, GLB'de {len(gv)} köşe (dikişte çoğaltılmış), {len(f)} üçgen")

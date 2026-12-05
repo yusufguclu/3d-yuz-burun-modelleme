@@ -25,6 +25,7 @@ import open3d as o3d
 from PIL import ExifTags, Image, ImageOps
 from pillow_heif import register_heif_opener
 
+from .context import Context, Geometry, Texture, View
 from .uv_cache import (
     ROOT,
     UVRasterCache,
@@ -139,30 +140,38 @@ def estimate_camera_solvepnp(
     view_id: str,
     f_px: float | None = None,
     landmarker: mp_vision.FaceLandmarker | None = None,
+    landmarks_norm: np.ndarray | None = None,
 ) -> CameraView | None:
     """MediaPipe FaceLandmarker + cv2.solvePnP ile kamera pozu (R, t, f) kestirir."""
     h, w = image_rgb.shape[:2]
     f = float(f_px) if f_px is not None else estimate_focal_px(w, h)
     cx, cy = w * 0.5, h * 0.5
 
-    mp_img = mp.Image(image_format=mp.ImageFormat.SRGB, data=image_rgb)
-    if landmarker is not None:
-        res = landmarker.detect(mp_img)
+    if landmarks_norm is not None and len(landmarks_norm) >= 468:
+        img_pts = np.array(
+            [[float(landmarks_norm[m_idx, 0]) * w, float(landmarks_norm[m_idx, 1]) * h] for m_idx, _ in MP_TO_FLAME_12],
+            dtype=np.float64,
+        )
     else:
-        with mp_vision.FaceLandmarker.create_from_options(
-            mp_vision.FaceLandmarkerOptions(
-                base_options=mp_python.BaseOptions(model_asset_path=str(DEFAULT_LANDMARKER_MODEL)),
-                num_faces=1,
-            )
-        ) as lm:
-            res = lm.detect(mp_img)
+        mp_img = mp.Image(image_format=mp.ImageFormat.SRGB, data=image_rgb)
+        if landmarker is not None:
+            res = landmarker.detect(mp_img)
+        else:
+            with mp_vision.FaceLandmarker.create_from_options(
+                mp_vision.FaceLandmarkerOptions(
+                    base_options=mp_python.BaseOptions(model_asset_path=str(DEFAULT_LANDMARKER_MODEL)),
+                    num_faces=1,
+                )
+            ) as lm:
+                res = lm.detect(mp_img)
 
-    if not res.face_landmarks:
-        return None
+        if not res.face_landmarks:
+            return None
 
-    lmks = res.face_landmarks[0]
+        lmks = res.face_landmarks[0]
+        img_pts = np.array([[lmks[m_idx].x * w, lmks[m_idx].y * h] for m_idx, _ in MP_TO_FLAME_12], dtype=np.float64)
+
     obj_pts = np.array([vertices_5023[v_idx] for _, v_idx in MP_TO_FLAME_12], dtype=np.float64)
-    img_pts = np.array([[lmks[m_idx].x * w, lmks[m_idx].y * h] for m_idx, _ in MP_TO_FLAME_12], dtype=np.float64)
 
     K = np.array([[f, 0.0, cx], [0.0, f, cy], [0.0, 0.0, 1.0]], dtype=np.float64)
     dist = np.zeros((4, 1), dtype=np.float64)
@@ -702,3 +711,189 @@ def blend_multiview_texture(
         "coverage_pct": round(100.0 * float(np.count_nonzero(seen_mask[rc.py, rc.px])) / len(rc.py), 1),
     }
     return final_tex, stats
+
+
+def _resize_rgb_if_needed(img_rgb: np.ndarray, max_dim: int = 1600) -> np.ndarray:
+    h, w = img_rgb.shape[:2]
+    if max(h, w) <= max_dim:
+        return img_rgb
+    scale = max_dim / float(max(h, w))
+    new_w = max(1, int(round(w * scale)))
+    new_h = max(1, int(round(h * scale)))
+    return cv2.resize(img_rgb, (new_w, new_h), interpolation=cv2.INTER_AREA)
+
+
+def _match_geometry_camera(view: View, cameras: list[dict] | dict[str, Any] | None) -> dict[str, Any] | None:
+    """`geometry.cameras` içinden ilgili `View` için kamera sözlüğünü bulur."""
+    if not cameras:
+        return None
+    if isinstance(cameras, dict):
+        for key in (str(view.index), view.index, view.slot, f"view_{view.index}"):
+            if key is not None and key in cameras:
+                return cameras[key]
+        return None
+
+    # list[dict] biçimi: view_index > index > view_id > slot sırasıyla eşle
+    for cam in cameras:
+        if not isinstance(cam, dict):
+            continue
+        if cam.get("view_index") == view.index or cam.get("index") == view.index:
+            return cam
+    if view.slot:
+        for cam in cameras:
+            if isinstance(cam, dict) and (cam.get("view_id") == view.slot or cam.get("slot") == view.slot):
+                return cam
+    return None
+
+
+def _camera_view_from_dict(view: View, img_rgb: np.ndarray, cam_dict: dict[str, Any]) -> CameraView | None:
+    if "R" not in cam_dict or "t" not in cam_dict:
+        return None
+    h, w = img_rgb.shape[:2]
+    R = np.asarray(cam_dict["R"], dtype=np.float32).reshape(3, 3)
+    t = np.asarray(cam_dict["t"], dtype=np.float32).reshape(3)
+
+    if "K" in cam_dict:
+        K = np.asarray(cam_dict["K"], dtype=np.float64).reshape(3, 3)
+        f = float(0.5 * (K[0, 0] + K[1, 1]))
+        cx = float(K[0, 2])
+        cy = float(K[1, 2])
+    else:
+        f_raw = cam_dict.get("f_px", cam_dict.get("f"))
+        if f_raw is None:
+            return None
+        f = float(f_raw)
+        cam_w_raw = cam_dict.get("width")
+        cam_h_raw = cam_dict.get("height")
+        cx = float(cam_dict["cx"]) if "cx" in cam_dict else (float(cam_w_raw) * 0.5 if cam_w_raw else w * 0.5)
+        cy = float(cam_dict["cy"]) if "cy" in cam_dict else (float(cam_h_raw) * 0.5 if cam_h_raw else h * 0.5)
+
+    cam_w = float(cam_dict.get("width") or w)
+    cam_h = float(cam_dict.get("height") or h)
+    if cam_w > 0 and cam_h > 0 and (int(round(cam_w)) != w or int(round(cam_h)) != h):
+        sx = w / cam_w
+        sy = h / cam_h
+        f *= 0.5 * (sx + sy)
+        cx *= sx
+        cy *= sy
+
+    is_front = bool(cam_dict.get("is_front", view.slot == "front" or (view.yaw is not None and abs(view.yaw) < 15.0)))
+    view_id = str(cam_dict.get("view_id") or view.slot or f"view_{view.index}")
+    return CameraView(
+        view_id=view_id,
+        image_rgb=img_rgb,
+        R=R,
+        t=t,
+        f=f,
+        cx=cx,
+        cy=cy,
+        reproj_error_px=float(cam_dict.get("reproj_error_px", 0.0)),
+        is_front=is_front,
+    )
+
+
+def bake_texture(views: list[View], geometry: Geometry, ctx: Context) -> Texture:
+    """`runner.py` giriş noktası: `views` ve A'nın `geometry` çıktısından UV dokusu üretir."""
+    if geometry.vertices is None:
+        raise ValueError("bake_texture için geometry.vertices gerekli.")
+    vertices_5023 = np.asarray(geometry.vertices, dtype=np.float32)
+    if vertices_5023.shape != (5023, 3):
+        raise ValueError(f"Beklenen vertex boyutu (5023, 3), gelen: {vertices_5023.shape}")
+
+    tex_views_src = [
+        v for v in views
+        if v.image is not None
+        and (
+            (v.kind == "image" and ("texture" in v.roles or not v.roles))
+            or (v.kind == "frame" and not ctx.safe_mode and "texture" in v.roles)
+        )
+    ]
+    if not tex_views_src:
+        raise ValueError("Doku üretimi için uygun görüntü bulunamadı.")
+
+    buzzcut_scalp = bool(ctx.debug.get("buzzcut_scalp", True))
+    texture_size = int(ctx.debug.get("texture_size", 2048))
+
+    tpl = build_or_load_uv_template()
+    rc = build_or_load_uv_raster_cache(tpl, size=texture_size)
+
+    cam_views: list[CameraView] = []
+    used_solvepnp = False
+
+    landmarker_ctx = (
+        mp_vision.FaceLandmarker.create_from_options(
+            mp_vision.FaceLandmarkerOptions(
+                base_options=mp_python.BaseOptions(model_asset_path=str(DEFAULT_LANDMARKER_MODEL)),
+                num_faces=1,
+            )
+        )
+        if DEFAULT_LANDMARKER_MODEL.exists()
+        else None
+    )
+    segmenter_ctx = (
+        mp_vision.ImageSegmenter.create_from_options(
+            mp_vision.ImageSegmenterOptions(
+                base_options=mp_python.BaseOptions(model_asset_path=str(DEFAULT_SEGMENTER_MODEL)),
+                output_category_mask=True,
+            )
+        )
+        if DEFAULT_SEGMENTER_MODEL.exists()
+        else None
+    )
+
+    try:
+        landmarker = landmarker_ctx.__enter__() if landmarker_ctx is not None else None
+        segmenter = segmenter_ctx.__enter__() if segmenter_ctx is not None else None
+
+        for v in tex_views_src:
+            img_rgb = _resize_rgb_if_needed(v.image, max_dim=1600)
+            h, w = img_rgb.shape[:2]
+
+            cam_dict = _match_geometry_camera(v, geometry.cameras)
+            cam_view = _camera_view_from_dict(v, img_rgb, cam_dict) if cam_dict is not None else None
+            if cam_view is None:
+                used_solvepnp = True
+                f35 = v.qc.get("f35") if isinstance(v.qc, dict) else None
+                f_px = estimate_focal_px(w, h, f35=f35)
+                view_id = v.slot or f"view_{v.index}"
+                cam_view = estimate_camera_solvepnp(
+                    image_rgb=img_rgb,
+                    vertices_5023=vertices_5023,
+                    view_id=view_id,
+                    f_px=f_px,
+                    landmarker=landmarker,
+                    landmarks_norm=v.landmarks,
+                )
+                if cam_view is None:
+                    continue
+                if v.slot == "front" or (v.yaw is not None and abs(v.yaw) < 15.0):
+                    cam_view.is_front = True
+
+            if segmenter is not None:
+                cam_view.person_mask, cam_view.hair_mask, cam_view.hair_color_rgb = compute_person_and_hair_masks(
+                    img_rgb, segmenter=segmenter, exclude_hair_from_skin=buzzcut_scalp
+                )
+            cam_views.append(cam_view)
+    finally:
+        if segmenter_ctx is not None:
+            segmenter_ctx.__exit__(None, None, None)
+        if landmarker_ctx is not None:
+            landmarker_ctx.__exit__(None, None, None)
+
+    if not cam_views:
+        raise RuntimeError("Hiçbir görüntü için kamera/doku görünümü oluşturulamadı.")
+
+    max_err = 65.0 if used_solvepnp else 18.0
+    tex_rgb, stats = blend_multiview_texture(
+        vertices_5023=vertices_5023,
+        views=cam_views,
+        uv_template=tpl,
+        raster_cache=rc,
+        texture_size=texture_size,
+        use_multiband=True,
+        buzzcut_scalp=buzzcut_scalp,
+        max_reproj_error_px=max_err,
+    )
+    stats["camera_source"] = "solvepnp_fallback" if used_solvepnp else "geometry_cameras"
+    ctx.debug["texture_stats"] = stats
+    return Texture(rgb=tex_rgb, metrics=stats)
