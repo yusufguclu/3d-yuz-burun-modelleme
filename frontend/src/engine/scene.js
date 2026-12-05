@@ -7,6 +7,7 @@
 import * as THREE from 'three'
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js'
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js'
+import { clone } from 'three/addons/utils/SkeletonUtils.js'
 
 // Standart görünümler: yatay açı (azimut, derece) ve dikey açı (yükseklik, derece).
 // azimut 0 = tam karşıdan; pozitif = kişinin SAĞ tarafına doğru dönen kamera.
@@ -22,11 +23,17 @@ export const VIEWS = {
 // Kişinin sağı -X olduğu için "sağ" kameralar -X tarafında durur.
 // Ekip başka bir yön kuralı seçerse sadece bu değeri -1/1 değiştirmek yeterli.
 const RIGHT_SIDE_SIGN = -1
+const LAYOUTS = {
+  split: { columns: 2 },
+  single: { columns: 1 },
+}
 
 export class Viewer {
   constructor(container) {
     this.container = container
     this.model = null          // yüklenen kafa (THREE.Object3D)
+    this.beforeModel = null
+    this.layout = 'split'
     this.headMesh = null       // kafanın ana mesh'i (deformasyon bunun üzerinde yapılacak)
     this.center = new THREE.Vector3()
     this.radius = 0.12         // kafa yarıçapı (metre), model yüklenince güncellenir
@@ -76,16 +83,58 @@ export class Viewer {
   _resize() {
     const w = this.container.clientWidth || 1
     const h = this.container.clientHeight || 1
+    const oldDistance = this._fitDistance()
+    this.width = w
+    this.height = h
     this.renderer.setSize(w, h, false)
-    this.camera.aspect = w / h
-    this.camera.updateProjectionMatrix()
+    this.camera.aspect = w / (LAYOUTS[this.layout].columns * h)
+    this._updateCameraLimits()
+    if (this.model) {
+      const scale = this._fitDistance() / oldDistance
+      this.camera.position.sub(this.controls.target).multiplyScalar(scale).add(this.controls.target)
+      if (this._tween) {
+        this._tween.from.radius *= scale
+        this._tween.to.radius *= scale
+      }
+    }
+  }
+
+  setLayout(layout) {
+    if (!Object.hasOwn(LAYOUTS, layout) || layout === this.layout) return
+    this.layout = layout
+    this._resize()
   }
 
   _tick() {
     const dt = this._clock.getDelta()
     if (this._tween) this._stepTween(dt)
     this.controls.update()
-    this.renderer.render(this.scene, this.camera)
+    this._render()
+  }
+
+  _render() {
+    const { renderer, width, height } = this
+    const split = this.layout === 'split'
+    renderer.setScissorTest(split)
+    if (!split) {
+      renderer.setViewport(0, 0, width, height)
+      renderer.render(this.scene, this.camera)
+      return
+    }
+
+    const halfWidth = width / 2
+    const afterVisible = this.model?.visible
+    if (this.model) this.model.visible = false
+    if (this.beforeModel) this.beforeModel.visible = afterVisible
+    renderer.setViewport(0, 0, halfWidth, height)
+    renderer.setScissor(0, 0, halfWidth, height)
+    renderer.render(this.scene, this.camera)
+
+    if (this.beforeModel) this.beforeModel.visible = false
+    if (this.model) this.model.visible = afterVisible
+    renderer.setViewport(halfWidth, 0, halfWidth, height)
+    renderer.setScissor(halfWidth, 0, halfWidth, height)
+    renderer.render(this.scene, this.camera)
   }
 
   // ---------- Model yükleme ----------
@@ -104,21 +153,31 @@ export class Viewer {
   }
 
   loadPlaceholder() {
-    // flame_base.glb gelene kadar geçici kafa: yumurta + burun çıkıntısı
+    // Burun ve kafa aynı yüzeyi paylaşır, böylece burun çevresi de deforme olur.
     const group = new THREE.Group()
     const skin = new THREE.MeshStandardMaterial({ color: 0xe0b9a0, roughness: 0.85 })
-    const head = new THREE.Mesh(new THREE.SphereGeometry(0.09, 64, 48), skin)
-    head.scale.set(0.85, 1.1, 0.95)
-    const nose = new THREE.Mesh(new THREE.ConeGeometry(0.014, 0.045, 32), skin)
-    nose.rotation.x = Math.PI / 2 + 0.35
-    nose.position.set(0, 0.0, 0.09)
+    const geometry = new THREE.SphereGeometry(0.09, 192, 144)
+    geometry.scale(0.85, 1.1, 0.95)
+    const positions = geometry.getAttribute('position')
+    for (let i = 0; i < positions.count; i++) {
+      const x = Math.abs(positions.getX(i)) < 1e-8 ? 0 : positions.getX(i)
+      const y = positions.getY(i)
+      const z = positions.getZ(i)
+      if (z <= 0) continue
+      const tip = 0.029 * Math.exp(-((x / 0.013) ** 2 + (y / 0.012) ** 2))
+      const bridge = 0.021 * Math.exp(-((x / 0.013) ** 2 + ((y - 0.022) / 0.019) ** 2))
+      const wing = 0.021 * Math.exp(-(((Math.abs(x) - 0.015) / 0.009) ** 2 + ((y + 0.008) / 0.010) ** 2))
+      positions.setXYZ(i, x, y, z + tip + bridge + wing)
+    }
+    geometry.computeVertexNormals()
+    const head = new THREE.Mesh(geometry, skin)
     const eyeMat = new THREE.MeshStandardMaterial({ color: 0x333333 })
     for (const s of [-1, 1]) {
       const eye = new THREE.Mesh(new THREE.SphereGeometry(0.008, 16, 16), eyeMat)
       eye.position.set(0.03 * s, 0.025, 0.075)
       group.add(eye)
     }
-    group.add(head, nose)
+    group.add(head)
     group.name = 'placeholder'
     this._setModel(group)
     return this.info()
@@ -126,6 +185,10 @@ export class Viewer {
 
   _setModel(obj) {
     if (this.model) this.scene.remove(this.model)
+    if (this.beforeModel) {
+      this.scene.remove(this.beforeModel)
+      this.beforeModel.traverse(o => { if (o.isMesh) o.geometry.dispose() })
+    }
     this.model = obj
     this.scene.add(obj)
 
@@ -141,6 +204,10 @@ export class Viewer {
         if (!this.headMesh || n > this.headMesh.geometry.attributes.position.count) this.headMesh = o
       }
     })
+    this.beforeModel = clone(obj)
+    this.beforeModel.traverse(o => { if (o.isMesh) o.geometry = o.geometry.clone() })
+    this.beforeModel.visible = false
+    this.scene.add(this.beforeModel)
 
     // Merkez ve boyut: kameralar modelin etrafında döner
     const box = new THREE.Box3().setFromObject(obj)
@@ -148,8 +215,7 @@ export class Viewer {
     this.center.copy(sphere.center)
     this.radius = sphere.radius || 0.12
     this.controls.target.copy(this.center)
-    this.controls.minDistance = this.radius * 1.2
-    this.controls.maxDistance = this.radius * 8
+    this._updateCameraLimits()
     this.setView('front', false)
     this.onChange()
   }
@@ -167,13 +233,26 @@ export class Viewer {
 
   // ---------- 6 standart görünüm ----------
 
+  _fitDistance() {
+    const verticalHalfFov = THREE.MathUtils.degToRad(this.camera.fov / 2)
+    const horizontalHalfFov = Math.atan(Math.tan(verticalHalfFov) * this.camera.aspect)
+    return this.radius * 1.15 / Math.sin(Math.min(verticalHalfFov, horizontalHalfFov))
+  }
+
+  _updateCameraLimits() {
+    const fitDistance = this._fitDistance()
+    this.controls.minDistance = this.radius * 1.2
+    this.controls.maxDistance = Math.max(this.radius * 8, fitDistance * 2)
+    this.camera.far = Math.max(10, this.controls.maxDistance + this.radius * 2)
+    this.camera.updateProjectionMatrix()
+  }
+
   viewPosition(name) {
     const v = VIEWS[name]
     const az = THREE.MathUtils.degToRad(v.az) * RIGHT_SIDE_SIGN
     const el = THREE.MathUtils.degToRad(v.el)
     // Kafayı ekrana sığdıracak uzaklık
-    const fov = THREE.MathUtils.degToRad(this.camera.fov)
-    const dist = (this.radius * 1.15) / Math.sin(fov / 2)
+    const dist = this._fitDistance()
     return new THREE.Vector3(
       Math.sin(az) * Math.cos(el),
       Math.sin(el),

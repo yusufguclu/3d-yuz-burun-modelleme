@@ -1,0 +1,12 @@
+{
+  "version": 1,
+  "nose_tip_vertex": null,
+  "tools": [
+    {"id":"dorsal_hump","name":"Burun sırtı kemeri","level":"temel","unit":"mm","min":-4,"max":2,"step":0.1,"ref_view":"right90","type":"translate","direction":[0,0,1],"region":{"anchors":[[0,20,-8]],"radius_mm":12}},
+    {"id":"tip_projection","name":"Burun ucu çıkıklığı","level":"temel","unit":"mm","min":-4,"max":4,"step":0.1,"ref_view":"right90","type":"translate","direction":[0,0,1],"region":{"anchors":[[0,0,0]],"radius_mm":11}},
+    {"id":"tip_rotation","name":"Burun ucu kalkıklığı","level":"temel","unit":"°","min":-15,"max":15,"step":0.5,"ref_view":"right90","type":"rotate","pivot":[0,-12,-14],"region":{"anchors":[[0,-2,-2]],"radius_mm":12}},
+    {"id":"tip_width","name":"Burun ucu genişliği","level":"temel","unit":"mm","min":-3,"max":1,"step":0.1,"ref_view":"front","type":"symmetric_x","region":{"anchors":[[8,0,-4],[-8,0,-4]],"radius_mm":8}},
+    {"id":"alar_base_width","name":"Kanat tabanı genişliği","level":"temel","unit":"mm","min":-4,"max":2,"step":0.1,"ref_view":"bottom","type":"symmetric_x","region":{"anchors":[[16,-8,-14],[-16,-8,-14]],"radius_mm":9}},
+    {"id":"dorsal_width","name":"Burun sırtı genişliği","level":"temel","unit":"mm","min":-2,"max":2,"step":0.1,"ref_view":"front","type":"symmetric_x","region":{"anchors":[[7,18,-10],[-7,18,-10]],"radius_mm":10}}
+  ]
+}
