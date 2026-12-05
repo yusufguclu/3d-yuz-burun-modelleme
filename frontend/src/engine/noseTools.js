@@ -114,8 +114,10 @@ export class NoseDeformer {
     this.anchors = Object.fromEntries(Object.entries(toolsConfig.fallback_anchors ?? {})
       .map(([name, offset]) => [name, this.offsetFromTip(offset)]))
     for (const [name, { vertex, offset_from_tip_mm: offset }] of Object.entries(flameAnchors?.anchors ?? {})) {
-      if (count === FLAME_VERTEX_COUNT && Number.isInteger(vertex) && vertex >= 0 && vertex < count) {
-        this.anchors[name] = Array.from(this.originalPositions.subarray(vertex * 3, vertex * 3 + 3))
+      const known = Number.isInteger(vertex) && (vertexMap ? this.glbGroups.has(vertex) : count === FLAME_VERTEX_COUNT && vertex >= 0 && vertex < count)
+      if (known) {
+        // FLAME numarasının bu mesh'teki güncel konumu (UV'li GLB'de vertexMap üzerinden).
+        this.anchors[name] = Array.from(this.flameBase.subarray(vertex * 3, vertex * 3 + 3))
       } else if (Array.isArray(offset) && offset.length === 3 && offset.every(Number.isFinite)) {
         this.anchors[name] = this.offsetFromTip(offset)
       }

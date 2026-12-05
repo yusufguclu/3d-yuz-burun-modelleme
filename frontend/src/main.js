@@ -567,7 +567,10 @@ Alpine.data('app', () => ({
     this.verification = []
     viewer.penTrace.toolId = null
     const head = viewer.headMesh
-    const vertexMap = modelVertexMap ?? staticVertexMap
+    // UV'li GLB'ler her köşenin FLAME numarasını _FLAME_INDEX özniteliğinde taşır (assets/README.md).
+    const flameIndex = head?.geometry.getAttribute('_flame_index')
+    const embeddedMap = flameIndex ? Array.from(flameIndex.array, Math.round) : null
+    const vertexMap = modelVertexMap ?? (isVertexMap(embeddedMap) ? embeddedMap : null) ?? staticVertexMap
     const map = head && vertexMap?.length === head.geometry.getAttribute('position').count ? vertexMap : null
     viewer.noseDeformer = this.noseConfig && head
       ? new NoseDeformer(head, Alpine.raw(this.noseConfig), map, noseMask, modelAnchors, flameAnchors)

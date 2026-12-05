@@ -10,12 +10,15 @@ async function post(path, body, failure) {
   } catch {
     throw new Error('Sunucuya ulaşılamadı. Bağlantıyı kontrol edin.')
   }
-  if (response.status === 400) {
-    const error = await response.json().catch(() => null)
-    if (typeof error?.detail === 'string') throw new Error(error.detail)
-  }
-  if (!response.ok) throw new Error(failure)
-  return response
+  if (response.ok) return response
+  // Arka uç hataları {"error": "<Türkçe mesaj>", "code": "..."} biçiminde döner (backend/README.md);
+  // FastAPI'nin varsayılan {"detail": "..."} biçimi de desteklenir.
+  const payload = await response.json().catch(() => null)
+  const message = typeof payload?.error === "string" ? payload.error : typeof payload?.detail === "string" ? payload.detail : null
+  if (message) throw new Error(message)
+  // Geliştirme sunucusu arka uca ulaşamazsa (proxy hedefi kapalı) gövdesiz 5xx döner.
+  if (response.status >= 500) throw new Error('Arka uç sunucusuna ulaşılamadı. Sunucunun açık olduğundan emin olun.')
+  throw new Error(failure)
 }
 
 export async function check(file, mockIndex = 0) {
