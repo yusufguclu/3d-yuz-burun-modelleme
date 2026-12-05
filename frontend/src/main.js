@@ -26,18 +26,16 @@ let modelAnchors = null
 let flameAnchors = null
 let noseMask = null
 
-const uploadGroups = [
-  { label: 'Fotoğraflar', slots: [
-    { id: 'front', label: VIEWS.front.label, angle: 0 },
-    { id: 'right_45', label: VIEWS.right45.label, angle: 45 },
-    { id: 'left_45', label: VIEWS.left45.label, angle: -45 },
-  ] },
-  { label: 'İsteğe bağlı', slots: [
-    { id: 'right_90', label: VIEWS.right90.label, angle: 90 },
-    { id: 'left_90', label: VIEWS.left90.label, angle: -90 },
-    { id: 'video', label: 'Kısa video (5–10 sn)', video: true },
-  ] },
+// Fotoğraf açıları (arka ucun yuva adları). Bir açıda birden çok fotoğraf olabilir.
+const ANGLES = [
+  { id: 'front', label: 'Ön', angle: 0, core: true },
+  { id: 'right_45', label: 'Sağ çapraz', angle: 45, core: true },
+  { id: 'left_45', label: 'Sol çapraz', angle: -45, core: true },
+  { id: 'right_90', label: 'Sağ profil', angle: 90 },
+  { id: 'left_90', label: 'Sol profil', angle: -90 },
 ]
+const ANGLE_IDS = ANGLES.map(angle => angle.id)
+const MIN_PHOTOS = 3
 const VIEW_SHORT = { front: 'Ön', right45: 'Sağ 45°', left45: 'Sol 45°', right90: 'Sağ profil', left90: 'Sol profil', bottom: 'Alt' }
 const VIEWS_UI = Object.fromEntries(Object.entries(VIEWS).map(([key, view]) => [key, { ...view, short: VIEW_SHORT[key] ?? view.label }]))
 const VIEW_LIST = Object.entries(VIEWS_UI).map(([key, view], index) => ({ key, ...view, index }))
@@ -64,8 +62,6 @@ const AESTHETICS = [
 const SCENARIO_KEY = 'burun3d.senaryolar'
 const MAX_SCENARIOS = 3
 
-const slots = uploadGroups.flatMap(group => group.slots)
-const slotIds = slots.map(slot => slot.id)
 const layouts = [
   { id: 'split', label: 'Yan yana' },
   { id: 'curtain', label: 'Perde' },
@@ -75,16 +71,23 @@ const mobileViewport = window.matchMedia('(width < 768px)')
 const debugPicker = new URLSearchParams(window.location.search).get('debug') === 'picker'
 const photoExtensions = /\.(jpg|jpeg|png|heic|heif|webp)$/i
 const videoExtensions = /\.(mp4|mov)$/i
-const stageLabels = {
-  check: 'Girdi ve kalite kontrolü',
-  landmarks: 'Yüz noktaları',
-  geometry: 'Geometri',
-  fit: 'Model uyarlama',
-  nose: 'Burun uyarlama',
-  texture: 'Doku',
-  export: 'Dışa aktarma',
-  reconstruction: 'Model oluşturma',
-  total: 'Toplam',
+// Modeli oluştururken sunucuya giden dosyalar, sırasıyla (kameraların view_index'i bu sıraya bakar).
+let sentFiles = []
+
+// model.json'daki kameraları { anahtar: kamera } biçimine getirir. Arka uç liste döner (view_index, slot,
+// kind); eski biçim yuva adıyla anahtarlı nesnedir. Video kareleri fotoğraf karşılaştırmasına alınmaz.
+function normalizeCameras(cameras) {
+  const label = slot => ANGLES.find(angle => angle.id === slot)?.label ?? slot ?? 'Fotoğraf'
+  const entries = Array.isArray(cameras)
+    ? cameras.filter(camera => camera && camera.kind !== 'frame' && Number.isInteger(camera.view_index))
+      .map(camera => ['v' + camera.view_index, camera])
+    : Object.entries(cameras ?? {}).filter(([, camera]) => camera && typeof camera === 'object')
+  const seen = {}
+  return Object.fromEntries(entries.map(([key, camera]) => {
+    const slot = camera.slot ?? key
+    seen[slot] = (seen[slot] ?? 0) + 1
+    return [key, { ...camera, _label: label(slot) + (seen[slot] > 1 ? ' ' + seen[slot] : '') }]
+  }))
 }
 
 function warningsList(warnings) {
@@ -125,23 +128,17 @@ async function loadOptionalJson(path) {
 
 Alpine.data('app', () => ({
   screen: 'upload',
-  uploadGroups,
-  slots,
+  angles: ANGLES,
+  minPhotos: MIN_PHOTOS,
   acceptFiles: '.jpg,.jpeg,.png,.heic,.heif,.webp,.mp4,.mov',
-  uploads: {},
-  unassigned: [],
+  photos: [],
+  video: null,
   nextUploadId: 0,
   checking: false,
-  swapFrom: null,
   uploadWarnings: [],
   uploadError: '',
   generating: false,
   progressLabel: '',
-  clockStarted: null,
-  clockTimer: null,
-  elapsed: 0,
-  modelTime: null,
-  stageTimes: [],
   modelWarnings: [],
   modelId: null,
   geometrySource: null,
@@ -200,15 +197,30 @@ Alpine.data('app', () => ({
   pickerAnchor: '',
   pickerAnchorNames: [],
 
+  get unplacedCount() { return this.photos.filter(photo => !photo.slot).length },
+  get photosReady() {
+    return this.photos.length >= MIN_PHOTOS && !this.unplacedCount && this.photos.some(photo => photo.slot === 'front')
+  },
   get canGenerate() {
-    return !this.generating && !this.checking && !this.unassigned.length &&
-      (this.uploadGroups[0].slots.every(slot => this.uploads[slot.id]) || Boolean(this.uploads.video))
+    return !this.generating && !this.checking && !this.unplacedCount && (this.photosReady || Boolean(this.video))
   },
   // Yalnız video ile model: arka uç videonun ön ve çapraz karelerini fotoğraf gibi kullanır.
-  get videoOnly() {
-    return Boolean(this.uploads.video) && !this.uploadGroups[0].slots.every(slot => this.uploads[slot.id])
+  get videoOnly() { return Boolean(this.video) && !this.photosReady },
+  // Hangi açıda kaç fotoğraf var: yükleme ekranındaki açı şeridi.
+  get coverage() {
+    return ANGLES.map(angle => ({ ...angle, count: this.photos.filter(photo => photo.slot === angle.id).length }))
   },
-  get photoViews() { return slots.filter(({ id, video }) => !video && this.photoCameras[id]) },
+  // Düğme kapalıyken nedenini tek cümleyle söyler.
+  get generateHint() {
+    if (this.checking) return ''
+    if (this.unplacedCount) return this.unplacedCount === 1 ? 'Bir fotoğrafın açısını seçin ya da kaldırın.' : `${this.unplacedCount} fotoğrafın açısını seçin ya da kaldırın.`
+    if (this.video && !this.photosReady) return ''
+    if (this.photos.length < MIN_PHOTOS) return `En az ${MIN_PHOTOS} fotoğraf gerekli, şu an ${this.photos.length}.`
+    if (!this.photos.some(photo => photo.slot === 'front')) return 'Bir ön fotoğraf ekleyin.'
+    const missing = ANGLES.filter(angle => angle.core && !this.photos.some(photo => photo.slot === angle.id))
+    return missing.length ? `${missing.map(angle => angle.label).join(' ve ')} fotoğrafı da eklenirse burun daha doğru çıkar.` : ''
+  },
+  get photoViews() { return Object.entries(this.photoCameras).map(([id, camera]) => ({ id, label: camera._label })) },
   get viewLabel() { return VIEWS[this.currentView]?.label ?? '' },
   get hasNoseChanges() { return Object.values(this.noseValues).some(value => value !== 0) },
   get canUndoNose() { return this.historyIndex > 0 },
@@ -292,7 +304,6 @@ Alpine.data('app', () => ({
     const angle = Math.abs(slot.angle ?? 0)
     return angle === 90 ? VIEW_ICONS.right90 : angle === 45 ? VIEW_ICONS.right45 : VIEW_ICONS.front
   },
-  formatSeconds(seconds) { return Number(seconds).toFixed(1).replace('.', ',') },
   zeroFraction(tool) {
     const span = tool.max - tool.min
     return span > 0 ? Math.min(1, Math.max(0, (0 - tool.min) / span)) : 0
@@ -339,41 +350,24 @@ Alpine.data('app', () => ({
     }
   },
 
-  startClock() {
-    if (this.clockStarted !== null) return
-    this.clockStarted = performance.now()
-    this.clockTimer = setInterval(() => {
-      this.elapsed = (performance.now() - this.clockStarted) / 1000
-    }, 100)
-  },
-
-  stopClock() {
-    clearInterval(this.clockTimer)
-    this.clockTimer = null
-    this.clockStarted = null
-  },
-
   async addUploads(fileList) {
     if (!fileList?.length || this.generating || this.checking) return
     this.checking = true
     this.uploadError = ''
     this.uploadWarnings = []
-    const available = slotIds.filter(id => id !== 'video' && !this.uploads[id])
-    let photoIndex = 0
-    const incoming = Array.from(fileList, file => {
-      const video = videoExtensions.test(file.name)
-      const preferred = !video && photoExtensions.test(file.name) ? slotIds.indexOf(available[photoIndex++]) : -1
-      return { file, video, preferred }
-    })
+    const known = new Set([...this.photos, this.video].filter(Boolean).map(entry => `${entry.file.name}:${entry.file.size}`))
+    const incoming = Array.from(fileList, (file, index) => ({ file, video: videoExtensions.test(file.name), index }))
+      .filter(({ file }) => !known.has(`${file.name}:${file.size}`))
     try {
-      const results = await Promise.allSettled(incoming.map(async ({ file, video, preferred }) => {
+      const results = await Promise.allSettled(incoming.map(async ({ file, video, index }) => {
         if (!video && !photoExtensions.test(file.name)) throw new Error('Desteklenen bir fotoğraf veya video seçin.')
         if (video && file.size > 30_000_000) throw new Error('Video 30 MB’tan büyük. Daha küçük bir video seçin.')
-        const guess = await check(file, Math.max(0, preferred))
+        const guess = await check(file, this.photos.length + index)
         const { url, warning } = await makePreview(file, video)
         const warnings = warningsList(guess.warnings)
         if (warning) warnings.push(warning)
-        return { id: this.nextUploadId++, file, video, url, warnings, guessedSlot: guess.slot }
+        const guessedSlot = ANGLE_IDS.includes(guess.slot) ? guess.slot : null
+        return { id: this.nextUploadId++, file, video, url, warnings, guessedSlot, slot: guessedSlot ?? '' }
       }))
       for (const [index, result] of results.entries()) {
         if (result.status === 'rejected') {
@@ -381,50 +375,30 @@ Alpine.data('app', () => ({
           continue
         }
         const entry = result.value
-        const slot = entry.guessedSlot
-        if (this.compatibleSlot(entry, slot) && !this.uploads[slot]) this.uploads[slot] = entry
-        else this.unassigned.push(entry)
+        if (!entry.video) {
+          this.photos.push(entry)
+          continue
+        }
+        if (this.video) this.uploadWarnings.push({ name: this.video.file.name, message: 'yerine yeni video kullanılacak.' })
+        this.video = entry
       }
     } finally {
       this.checking = false
     }
   },
 
-  compatibleSlot(entry, id) {
-    return slotIds.includes(id) && entry.video === (id === 'video')
+  setPhotoSlot(photo, slot) {
+    photo.slot = ANGLE_IDS.includes(slot) ? slot : ''
   },
 
-  swapUpload(target) {
-    const from = this.swapFrom
-    const entry = this.uploads[from]
-    if (!entry || !this.compatibleSlot(entry, target)) return
-    if (from !== target) {
-      const previous = this.uploads[target]
-      this.uploads[target] = entry
-      if (previous) this.uploads[from] = previous
-      else delete this.uploads[from]
-    }
-    this.swapFrom = null
-  },
-
-  assignUpload(entry, target) {
-    if (!this.compatibleSlot(entry, target)) return
-    const previous = this.uploads[target]
-    this.uploads[target] = entry
-    this.unassigned = this.unassigned.filter(item => item.id !== entry.id)
-    if (previous) this.unassigned.push(previous)
-  },
-
-  removeUpload(id) {
+  removePhoto(photo) {
     if (this.generating) return
-    if (this.uploads[id]?.url) URL.revokeObjectURL(this.uploads[id].url)
-    delete this.uploads[id]
-    this.swapFrom = null
+    if (photo.url) URL.revokeObjectURL(photo.url)
+    this.photos = this.photos.filter(item => item.id !== photo.id)
   },
 
-  removeUnassigned(entry) {
-    if (entry.url) URL.revokeObjectURL(entry.url)
-    this.unassigned = this.unassigned.filter(item => item.id !== entry.id)
+  removeVideo() {
+    if (!this.generating) this.video = null
   },
 
   onUploadFile(event) {
@@ -437,17 +411,14 @@ Alpine.data('app', () => ({
     this.generating = true
     this.uploadError = ''
     this.progressLabel = '3D model oluşturuluyor'
-    // Süre "3D modeli oluştur"a basıldığı anda başlar, model ilk kez çizilince durur (F18).
-    this.stopClock()
-    this.elapsed = 0
-    this.startClock()
     try {
       this.ensureViewer()
-      const assigned = Object.entries(this.uploads)
-      const files = assigned.map(([, entry]) => entry.file)
-      const manualSlots = assigned.some(([slot, entry]) => slot !== entry.guessedSlot)
-        ? Object.fromEntries(assigned.map(([slot], index) => [index, slot])) : undefined
+      // Fotoğraflar önce, video en sonda. Yalnız açısı elle değiştirilen fotoğraflar manual_slots'a girer.
+      const files = [...this.photos.map(photo => photo.file), ...(this.video ? [this.video.file] : [])]
+      const changed = this.photos.map((photo, index) => [index, photo]).filter(([, photo]) => photo.slot !== photo.guessedSlot)
+      const manualSlots = changed.length ? Object.fromEntries(changed.map(([index, photo]) => [index, photo.slot])) : undefined
       const result = template ? null : await reconstruct(files, manualSlots)
+      sentFiles = template ? [] : files
       this.progressLabel = 'Model ve ölçümler yükleniyor'
       modelVertexMap = null
       const metadataUrl = result && !MOCK_API
@@ -474,15 +445,10 @@ Alpine.data('app', () => ({
         throw new Error('Model ve vertex eşlemesi uyuşmuyor. Lütfen tekrar deneyin.')
       }
       this.photoSlot = ''
-      this.photoCameras = metadata?.cameras ?? {}
+      this.photoCameras = normalizeCameras(metadata?.cameras ?? result?.cameras)
       this.screen = 'editor'
       await this.$nextTick()
       await viewer.renderNextFrame()
-      this.modelTime = result && this.clockStarted !== null ? (performance.now() - this.clockStarted) / 1000 : null
-      this.stopClock()
-      this.stageTimes = Object.entries(result?.stage_times ?? {})
-        .filter(([, seconds]) => Number.isFinite(seconds))
-        .map(([stage, seconds]) => ({ stage, label: stageLabels[stage] ?? stage, seconds }))
       this.modelWarnings = warningsList(result?.warnings)
       if (result?.model_json_url && !metadata) this.modelWarnings.push('Model ölçümleri okunamadı. Varsayılan çapalar kullanılabilir.')
       this.modelId = result?.model_id ?? null
@@ -508,14 +474,11 @@ Alpine.data('app', () => ({
     this.closePhotoComparison()
     this.photoSlot = ''
     this.photoCameras = {}
-    for (const id of Object.keys(this.uploads)) this.removeUpload(id)
-    for (const entry of this.unassigned) this.removeUnassigned(entry)
-    this.stopClock()
-    this.elapsed = 0
+    for (const photo of [...this.photos]) this.removePhoto(photo)
+    this.video = null
+    sentFiles = []
     this.uploadWarnings = []
     this.uploadError = ''
-    this.modelTime = null
-    this.stageTimes = []
     this.modelWarnings = []
     this.modelId = null
     this.geometrySource = null
@@ -856,7 +819,9 @@ Alpine.data('app', () => ({
     canvas.height = 0
     let bitmap
     try {
-      bitmap = await createImageBitmap(this.uploads[slot]?.file, { imageOrientation: 'from-image' })
+      const file = Number.isInteger(camera.view_index) ? sentFiles[camera.view_index]
+        : this.photos.find(photo => photo.slot === slot)?.file
+      bitmap = await createImageBitmap(file, { imageOrientation: 'from-image' })
       if (request !== this.photoRequest) return
       canvas.width = camera.width
       canvas.height = camera.height
