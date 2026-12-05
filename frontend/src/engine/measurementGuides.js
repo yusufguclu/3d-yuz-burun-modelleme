@@ -1,4 +1,5 @@
 import { BufferGeometry, Group, Line, LineBasicMaterial, Vector3 } from 'three'
+import { midlineX } from './measurements.js'
 
 function angleGuide(center, first, second) {
   if (!center || !first || !second) return null
@@ -27,6 +28,9 @@ function distanceGuide(first, second, offset = new Vector3()) {
 function guidesFor(sample) {
   const p = sample.points
   const base = p.alar_base_r && p.alar_base_l ? p.alar_base_r.clone().lerp(p.alar_base_l, 0.5) : null
+  // Orta hat (glabella → labrale superius) üzerinde, burun ucu yüksekliğindeki nokta.
+  const midX = p.pronasale ? midlineX(p.glabella, p.labrale_superius, p.pronasale.y) : null
+  const midline = midX === null ? null : new Vector3(midX, p.pronasale.y, p.pronasale.z)
   return {
     nasofrontal_deg: angleGuide(p.nasion, p.glabella, p.rhinion),
     nasolabial_deg: angleGuide(p.subnasale, p.columella, p.labrale_superius),
@@ -35,11 +39,13 @@ function guidesFor(sample) {
     nose_length_mm: distanceGuide(p.nasion, p.pronasale, new Vector3(0, 0.006, -0.010)),
     alar_width_mm: distanceGuide(p.alar_crest_r, p.alar_crest_l, new Vector3(0, 0.005, 0.007)),
     alar_base_width_mm: distanceGuide(p.alar_base_r, p.alar_base_l, new Vector3(0, -0.009, 0.004)),
+    intercanthal_mm: distanceGuide(p.endocanthion_r, p.endocanthion_l, new Vector3(0, 0.004, 0.006)),
+    midline_deviation_mm: midline && p.pronasale && distanceGuide(midline, p.pronasale, new Vector3(0, -0.004, 0.004)),
   }
 }
 
 const PROFILES = new Set(['nasofrontal_deg', 'nasolabial_deg', 'tip_projection_mm', 'nose_length_mm'])
-const WIDTHS = new Set(['alar_width_mm', 'alar_base_width_mm'])
+const WIDTHS = new Set(['alar_width_mm', 'alar_base_width_mm', 'intercanthal_mm', 'midline_deviation_mm'])
 const cameraDirection = new Vector3()
 
 export function visibleMeasurementIds(camera) {

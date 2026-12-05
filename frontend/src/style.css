@@ -393,6 +393,7 @@ input[type="range"].slider {
 @media (width < 640px) {
   .angle-strip { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 }
+.chip-badge { font-size: 13px; font-weight: 700; padding: 3px 10px; border-radius: 999px; color: var(--marker); background: var(--marker-soft); white-space: nowrap; }
 .link-button { font-size: 14px; font-weight: 700; color: var(--marker); padding: 4px 8px; border-radius: 6px; }
 .link-button:hover { background: var(--marker-soft); }
 
