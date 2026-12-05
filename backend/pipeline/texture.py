@@ -805,7 +805,7 @@ def bake_texture(views: list[View], geometry: Geometry, ctx: Context) -> Texture
         if v.image is not None
         and (
             (v.kind == "image" and ("texture" in v.roles or not v.roles))
-            or (v.kind == "frame" and not ctx.safe_mode and "texture" in v.roles)
+            or (v.kind == "frame" and (not ctx.safe_mode or ctx.allow_frames) and "texture" in v.roles)
         )
     ]
     if not tex_views_src:
