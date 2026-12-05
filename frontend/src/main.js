@@ -2,6 +2,7 @@ import './style.css'
 import Alpine from 'alpinejs'
 import { Vector3 } from 'three'
 import { Viewer, VIEWS } from './engine/scene.js'
+import { photoAnchorPoints } from './engine/photoCamera.js'
 import { NoseDeformer } from './engine/noseTools.js'
 import { VertexPicker } from './engine/vertexPicker.js'
 import { downloadFile, downloadJson, exportGlb, exportObj, exportTexture, makeChangesDocument } from './modelExport.js'
@@ -37,6 +38,32 @@ const uploadGroups = [
     { id: 'video', label: 'Kısa video (5–10 sn)', video: true },
   ] },
 ]
+const VIEW_SHORT = { front: 'Ön', right45: 'Sağ 45°', left45: 'Sol 45°', right90: 'Sağ profil', left90: 'Sol profil', bottom: 'Alt' }
+const VIEWS_UI = Object.fromEntries(Object.entries(VIEWS).map(([key, view]) => [key, { ...view, short: VIEW_SHORT[key] ?? view.label }]))
+const VIEW_LIST = Object.entries(VIEWS_UI).map(([key, view], index) => ({ key, ...view, index }))
+// Baş yönünü gösteren küçük çizimler (40×40). "Sol" görünümler aynalanır.
+const VIEW_ICONS = {
+  front: 'M20 6c-7 0-11 5-11 13s5 15 11 15 11-7 11-15S27 6 20 6Z M15 18h2 M23 18h2 M20 19v5h2 M17 28h6',
+  right45: 'M18 6c-7 0-10 5-10 13s4 15 10 15c5 0 8-3 9-7l2-1-1-2 2-1-2-5c0-7-4-12-10-12Z M21 17h2 M20 28h4',
+  right90: 'M17 6c-7 0-10 5-10 12 0 6 3 10 5 12v4h10c2 0 3-1 3-3v-2l3-1-1-2 2-1-3-6c0-8-4-13-9-13Z M23 16h1',
+  bottom: 'M20 7c-8 0-12 6-12 13 0 7 5 13 12 13s12-6 12-13c0-7-4-13-12-13Z M15.5 22.5a1.5 1 0 1 0 3 0a1.5 1 0 1 0-3 0 M21.5 22.5a1.5 1 0 1 0 3 0a1.5 1 0 1 0-3 0 M17 18c1-2 5-2 6 0',
+}
+VIEW_ICONS.left45 = VIEW_ICONS.right45
+VIEW_ICONS.left90 = VIEW_ICONS.right90
+const TOOL_REGIONS = [
+  { id: 'dorsum', label: 'Sırt', tools: ['dorsal_hump', 'dorsal_width', 'radix'] },
+  { id: 'tip', label: 'Uç', tools: ['tip_projection', 'tip_rotation', 'tip_width', 'supratip', 'nose_length'] },
+  { id: 'alar', label: 'Kanatlar ve taban', tools: ['alar_base_width', 'alar_flare', 'columella'] },
+  { id: 'align', label: 'Hizalama', tools: ['deviation'] },
+]
+const AESTHETICS = [
+  { id: 'goode_ratio', label: 'Goode oranı', ideal: [0.55, 0.60], scale: [0.40, 0.75], unit: '', digits: 2 },
+  { id: 'nasolabial_deg', label: 'Nazolabial açı', ideal: [90, 110], scale: [70, 135], unit: '°', digits: 1 },
+  { id: 'nasofrontal_deg', label: 'Nazofrontal açı', ideal: [115, 135], scale: [100, 170], unit: '°', digits: 1 },
+]
+const SCENARIO_KEY = 'burun3d.senaryolar'
+const MAX_SCENARIOS = 3
+
 const slots = uploadGroups.flatMap(group => group.slots)
 const slotIds = slots.map(slot => slot.id)
 const layouts = [
@@ -124,11 +151,29 @@ Alpine.data('app', () => ({
   deleting: false,
   deleteNotice: '',
   deleteError: '',
-  views: VIEWS,
+  views: VIEWS_UI,
+  viewList: VIEW_LIST,
   layouts,
+  tab: 'tools',
+  presentation: false,
+  prePresentation: null,
+  turntable: false,
+  holdingBefore: false,
+  scenarios: [],
+  activeScenario: null,
+  scenarioName: '',
   mobileViewport: mobileViewport.matches,
   layout: mobileViewport.matches ? 'curtain' : 'split',
   layoutChosen: false,
+  photoCameras: {},
+  photoActive: false,
+  photoSlot: '',
+  photoOpacity: 50,
+  photoWireframe: false,
+  photoShowAnchors: true,
+  photoPoints: [],
+  photoMessage: '',
+  photoRequest: 0,
   differenceMapOn: false,
   measurementsVisible: false,
   measurementRows: MEASUREMENTS,
@@ -158,10 +203,67 @@ Alpine.data('app', () => ({
     return !this.generating && !this.checking && !this.unassigned.length &&
       this.uploadGroups[0].slots.every(slot => this.uploads[slot.id])
   },
+  get photoViews() { return slots.filter(({ id, video }) => !video && this.photoCameras[id]) },
   get viewLabel() { return VIEWS[this.currentView]?.label ?? '' },
   get hasNoseChanges() { return Object.values(this.noseValues).some(value => value !== 0) },
   get canUndoNose() { return this.historyIndex > 0 },
   get canRedoNose() { return this.historyIndex + 1 < this.noseHistory.length },
+  get tabs() {
+    const tabs = [
+      { id: 'tools', label: 'Araçlar' },
+      { id: 'measures', label: 'Ölçümler' },
+      { id: 'scenarios', label: 'Senaryolar' },
+      { id: 'tech', label: 'Teknik' },
+    ]
+    if (this.debugPicker) tabs.push({ id: 'picker', label: 'Köşe' })
+    return tabs
+  },
+  get toolGroups() {
+    const tools = this.noseConfig?.tools ?? []
+    const byId = new Map(tools.map(tool => [tool.id, tool]))
+    const placed = new Set(TOOL_REGIONS.flatMap(region => region.tools))
+    const groups = TOOL_REGIONS.map(region => ({
+      id: region.id, label: region.label, tools: region.tools.map(id => byId.get(id)).filter(Boolean),
+    }))
+    groups.push({ id: 'other', label: 'Diğer', tools: tools.filter(tool => !placed.has(tool.id)) })
+    return groups.filter(group => group.tools.length)
+  },
+  get changeChips() {
+    return (this.noseConfig?.tools ?? []).filter(tool => this.isModified(tool))
+      .map(tool => ({ id: tool.id, name: tool.name, text: this.formatNoseValue(tool) }))
+  },
+  get modelLabel() {
+    if (this.paftaModelId) return 'Model: ' + this.paftaModelId
+    if (this.info.name && this.info.name !== 'model' && this.info.name !== 'flame_base' && this.info.name !== 'placeholder') return this.info.name
+    return this.info.name === 'placeholder' ? 'Geçici kafa' : 'FLAME şablonu'
+  },
+  get nextScenarioLetter() { return 'ABC'[this.scenarios.length] ?? '' },
+  get activeScenarioLabel() {
+    const scenario = this.scenarios.find(item => item.id === this.activeScenario)
+    if (!scenario) return ''
+    return this.sameValues(scenario.values, this.noseValues) ? scenario.name : scenario.name + ' (değiştirildi)'
+  },
+  get aestheticRows() {
+    const { before, after } = this.measurementValues
+    const position = (value, [low, high]) => Math.min(100, Math.max(0, (value - low) / (high - low) * 100))
+    const format = (value, row) => formatMeasurement(value, row.unit, false, row.digits)
+    return AESTHETICS.filter(row => Number.isFinite(before[row.id]) && Number.isFinite(after[row.id])).map(row => ({
+      ...row,
+      beforeText: format(before[row.id], row),
+      afterText: format(after[row.id], row),
+      idealText: format(row.ideal[0], { ...row, unit: '' }) + '–' + format(row.ideal[1], row),
+      beforePos: position(before[row.id], row.scale),
+      afterPos: position(after[row.id], row.scale),
+      idealLeft: position(row.ideal[0], row.scale),
+      idealWidth: position(row.ideal[1], row.scale) - position(row.ideal[0], row.scale),
+      inAfter: after[row.id] >= row.ideal[0] && after[row.id] <= row.ideal[1],
+    }))
+  },
+  get verificationPassed() { return this.verification.length > 0 && this.verification.every(row => row.ok) },
+  get verificationSummary() {
+    const passed = this.verification.filter(row => row.ok).length
+    return `${passed} / ${this.verification.length} araç doğrulamayı geçti`
+  },
   get noseGroups() {
     const tools = this.noseConfig?.tools ?? []
     return [
@@ -178,6 +280,28 @@ Alpine.data('app', () => ({
       this.layout = event.matches ? 'curtain' : 'split'
       viewer?.setLayout(this.layout)
     })
+  },
+
+  viewIcon(key) { return VIEW_ICONS[key] ?? VIEW_ICONS.front },
+  slotIcon(slot) {
+    const angle = Math.abs(slot.angle ?? 0)
+    return angle === 90 ? VIEW_ICONS.right90 : angle === 45 ? VIEW_ICONS.right45 : VIEW_ICONS.front
+  },
+  formatSeconds(seconds) { return Number(seconds).toFixed(1).replace('.', ',') },
+  zeroFraction(tool) {
+    const span = tool.max - tool.min
+    return span > 0 ? Math.min(1, Math.max(0, (0 - tool.min) / span)) : 0
+  },
+  trackStyle(tool) {
+    const span = tool.max - tool.min || 1
+    const zero = this.zeroFraction(tool) * 100
+    const value = Math.min(100, Math.max(0, ((this.noseValues[tool.id] ?? 0) - tool.min) / span * 100))
+    return { '--a': Math.min(zero, value) + '%', '--b': Math.max(zero, value) + '%' }
+  },
+  isModified(tool) { return (this.noseValues[tool.id] ?? 0) !== 0 },
+  sameValues(first, second) {
+    const ids = new Set([...Object.keys(first ?? {}), ...Object.keys(second ?? {})])
+    return [...ids].every(id => (first?.[id] ?? 0) === (second?.[id] ?? 0))
   },
 
   ensureViewer() {
@@ -318,7 +442,10 @@ Alpine.data('app', () => ({
       const result = template ? null : await reconstruct(files, manualSlots)
       this.progressLabel = 'Model ve ölçümler yükleniyor'
       modelVertexMap = null
-      const metadata = result?.model_json_url ? await loadOptionalJson(outputPath(result.model_json_url)) : null
+      const metadataUrl = result && !MOCK_API
+        ? result.model_json_url ?? `/outputs/${encodeURIComponent(result.model_id)}/model.json`
+        : null
+      const metadata = metadataUrl ? await loadOptionalJson(outputPath(metadataUrl)) : null
       modelAnchors = metadata?.anchors ?? result?.anchors ?? null
       const mapUrl = metadata?.vertex_map_url ?? result?.vertex_map_url
       if (mapUrl) {
@@ -338,6 +465,8 @@ Alpine.data('app', () => ({
       if (modelVertexMap && modelVertexMap.length !== viewer.headMesh.geometry.getAttribute('position').count) {
         throw new Error('Model ve vertex eşlemesi uyuşmuyor. Lütfen tekrar deneyin.')
       }
+      this.photoSlot = ''
+      this.photoCameras = metadata?.cameras ?? {}
       this.screen = 'editor'
       await this.$nextTick()
       await viewer.renderNextFrame()
@@ -351,6 +480,7 @@ Alpine.data('app', () => ({
       this.modelId = result?.model_id ?? null
       this.exportModelId = result?.model_id ?? viewer.model.name ?? 'model'
       this.paftaModelId = MOCK_API || template ? null : this.modelId
+      this.loadScenarios()
     } catch (error) {
       this.screen = 'upload'
       this.uploadError = error.message || '3D model oluşturulamadı. Lütfen tekrar deneyin.'
@@ -361,6 +491,11 @@ Alpine.data('app', () => ({
 
   newPhotos() {
     if (this.generating || this.deleting) return
+    this.exitPresentation()
+    this.stopHoldBefore()
+    this.closePhotoComparison()
+    this.photoSlot = ''
+    this.photoCameras = {}
     for (const id of Object.keys(this.uploads)) this.removeUpload(id)
     for (const entry of this.unassigned) this.removeUnassigned(entry)
     this.stopClock()
@@ -430,6 +565,7 @@ Alpine.data('app', () => ({
     this.noseHistory = [{}]
     this.historyIndex = 0
     this.verification = []
+    viewer.penTrace.toolId = null
     const head = viewer.headMesh
     const vertexMap = modelVertexMap ?? staticVertexMap
     const map = head && vertexMap?.length === head.geometry.getAttribute('position').count ? vertexMap : null
@@ -456,6 +592,8 @@ Alpine.data('app', () => ({
   selectNoseTool(tool) {
     if (this.selectedTool === tool.id) return
     this.selectedTool = tool.id
+    viewer?.penTrace.setTool(viewer.noseDeformer, tool.id)
+    viewer?.penTrace.pulse(1.6)
     if (!this.autoCamera) return
     const view = tool.ref_view ?? tool.ref_views?.[0]
     if (view) this.setFraming(this.framing, view)
@@ -465,11 +603,12 @@ Alpine.data('app', () => ({
     const value = this.noseValues[tool.id] ?? 0
     const sign = value < 0 ? '−' : value > 0 ? '+' : ''
     const unit = tool.unit === '°' || tool.unit === '%' ? tool.unit : ` ${tool.unit}`
-    return `${sign}${Math.abs(value).toFixed(1)}${unit}`
+    return `${sign}${Math.abs(value).toFixed(1).replace('.', ',')}${unit}`
   },
 
   updateNose(tool, value) {
     this.selectNoseTool(tool)
+    viewer?.penTrace.pulse(1.2)
     this.noseValues[tool.id] = value
     viewer.noseDeformer?.apply(Alpine.raw(this.noseValues))
     this.refreshMeasurements()
@@ -516,6 +655,124 @@ Alpine.data('app', () => ({
       name: tools.find(tool => tool.id === result.tool_id)?.name ?? result.tool_id,
       unit: result.unit ?? tools.find(tool => tool.id === result.tool_id)?.unit ?? '',
     }))
+  },
+
+  resetTool(toolOrId) {
+    const id = typeof toolOrId === 'string' ? toolOrId : toolOrId.id
+    if (!(this.noseValues[id] ?? 0)) return
+    const values = { ...this.noseValues }
+    delete values[id]
+    this.noseValues = values
+    viewer.noseDeformer?.apply(Alpine.raw(this.noseValues))
+    this.refreshMeasurements()
+    this.commitNose()
+  },
+
+  focusTool(id) {
+    const tool = this.noseConfig?.tools.find(item => item.id === id)
+    if (!tool) return
+    this.tab = 'tools'
+    this.selectNoseTool(tool)
+    viewer?.penTrace.pulse(1.6)
+    this.$nextTick(() => document.getElementById('tool-row-' + id)?.scrollIntoView({ block: 'nearest', behavior: 'smooth' }))
+  },
+
+  // ---------- Basılı tut: öncesini göster (yalnız Tek görünüm) ----------
+  startHoldBefore() {
+    if (this.layout !== 'single' || this.photoActive || !viewer) return
+    this.holdingBefore = true
+    viewer.setShowBefore(true)
+  },
+
+  stopHoldBefore() {
+    if (!this.holdingBefore) return
+    this.holdingBefore = false
+    viewer?.setShowBefore(false)
+  },
+
+  // ---------- Senaryolar ----------
+  scenarioStorageKey() { return SCENARIO_KEY + ':' + (this.exportModelId || 'model') },
+
+  loadScenarios() {
+    this.activeScenario = null
+    try {
+      const saved = JSON.parse(localStorage.getItem(this.scenarioStorageKey()) ?? '[]')
+      this.scenarios = Array.isArray(saved) ? saved.slice(0, MAX_SCENARIOS) : []
+    } catch {
+      this.scenarios = []
+    }
+  },
+
+  persistScenarios() {
+    try { localStorage.setItem(this.scenarioStorageKey(), JSON.stringify(Alpine.raw(this.scenarios))) } catch { /* depolama yoksa bellekte kalır */ }
+  },
+
+  saveScenario() {
+    if (!this.hasNoseChanges || this.scenarios.length >= MAX_SCENARIOS) return
+    const values = Object.fromEntries(Object.entries(Alpine.raw(this.noseValues)).filter(([, value]) => value))
+    const scenario = { id: Date.now().toString(36), name: this.scenarioName.trim() || 'Plan ' + this.nextScenarioLetter, values }
+    this.scenarios = [...this.scenarios, scenario]
+    this.activeScenario = scenario.id
+    this.scenarioName = ''
+    this.persistScenarios()
+  },
+
+  applyScenario(scenario) {
+    this.noseValues = { ...scenario.values }
+    viewer.noseDeformer?.apply(Alpine.raw(this.noseValues))
+    this.refreshMeasurements()
+    this.commitNose()
+    this.activeScenario = scenario.id
+  },
+
+  deleteScenario(scenario) {
+    this.scenarios = this.scenarios.filter(item => item.id !== scenario.id)
+    if (this.activeScenario === scenario.id) this.activeScenario = null
+    this.persistScenarios()
+  },
+
+  scenarioSummary(scenario) {
+    const tools = this.noseConfig?.tools ?? []
+    const parts = Object.entries(scenario.values).map(([id, value]) => {
+      const tool = tools.find(item => item.id === id)
+      if (!tool) return null
+      const sign = value < 0 ? '−' : '+'
+      return `${tool.name} ${sign}${Math.abs(value).toFixed(1).replace('.', ',')}${tool.unit === 'mm' ? ' mm' : tool.unit}`
+    }).filter(Boolean)
+    return parts.join(', ') || 'Değişiklik yok'
+  },
+
+  // ---------- Sunum modu ----------
+  async enterPresentation() {
+    if (this.presentation || !viewer) return
+    this.stopHoldBefore()
+    this.closePhotoComparison()
+    this.prePresentation = { layout: this.layout, framing: this.framing, view: this.currentView, chosen: this.layoutChosen }
+    this.presentation = true
+    await this.$nextTick()
+    viewer.setLayout('split')
+    this.layout = viewer.layout
+    viewer.setFraming(this.framingTarget('face'), 0.095, 'front', false)
+    this.framing = 'face'
+    this.currentView = 'front'
+    viewer.onTurntableStop = () => { this.turntable = false }
+    this.turntable = viewer.setTurntable(true)
+  },
+
+  async exitPresentation() {
+    if (!this.presentation) return
+    this.turntable = viewer.setTurntable(false)
+    this.presentation = false
+    await this.$nextTick()
+    const previous = this.prePresentation ?? { layout: 'split', framing: 'face', view: 'front', chosen: false }
+    viewer.setLayout(previous.layout)
+    this.layout = viewer.layout
+    this.layoutChosen = previous.chosen
+    this.setFraming(previous.framing, previous.view, false)
+  },
+
+  toggleTurntable() {
+    this.turntable = viewer.setTurntable(!this.turntable)
   },
 
   setView(key) {
@@ -568,7 +825,56 @@ Alpine.data('app', () => ({
     return Number.isFinite(before) && Number.isFinite(after) ? after - before : null
   },
 
+  async openPhotoComparison(slot = this.photoViews[0]?.id) {
+    const camera = Alpine.raw(this.photoCameras[slot])
+    if (!camera) return
+    const request = ++this.photoRequest
+    this.photoSlot = slot
+    this.photoActive = true
+    this.photoPoints = []
+    this.photoMessage = 'Fotoğraf açılıyor…'
+    viewer.clearPhotoComparison()
+
+    const canvas = this.$refs.comparisonPhoto
+    canvas.width = 0
+    canvas.height = 0
+    let bitmap
+    try {
+      bitmap = await createImageBitmap(this.uploads[slot]?.file, { imageOrientation: 'from-image' })
+      if (request !== this.photoRequest) return
+      canvas.width = camera.width
+      canvas.height = camera.height
+      canvas.getContext('2d').drawImage(bitmap, 0, 0, camera.width, camera.height)
+      viewer.setPhotoComparison(this.$refs.photoStage, camera)
+      viewer.setPhotoWireframe(this.photoWireframe)
+      this.photoPoints = photoAnchorPoints(camera, modelAnchors)
+      this.photoMessage = ''
+    } catch {
+      if (request === this.photoRequest) this.photoMessage = 'Bu fotoğraf tarayıcıda gösterilemiyor.'
+    } finally {
+      bitmap?.close()
+    }
+  },
+
+  closePhotoComparison() {
+    if (!this.photoActive) return
+    this.photoRequest++
+    this.photoActive = false
+    this.photoPoints = []
+    this.photoMessage = ''
+    viewer.clearPhotoComparison()
+    this.$refs.comparisonPhoto.width = 0
+    this.$refs.comparisonPhoto.height = 0
+  },
+
+  setPhotoWireframe(enabled) {
+    this.photoWireframe = enabled
+    viewer.setPhotoWireframe(enabled)
+  },
+
   setLayout(layout) {
+    this.stopHoldBefore()
+    this.closePhotoComparison()
     this.layoutChosen = true
     viewer.setLayout(layout)
     this.layout = viewer.layout
@@ -616,7 +922,7 @@ Alpine.data('app', () => ({
   },
 
   startPick(event) {
-    if (!picker || event.target !== viewer.renderer.domElement || !event.isPrimary || event.button !== 0) return
+    if (this.photoActive || !picker || event.target !== viewer.renderer.domElement || !event.isPrimary || event.button !== 0) return
     pickPointer = { id: event.pointerId, x: event.clientX, y: event.clientY }
   },
 
@@ -654,7 +960,7 @@ Alpine.data('app', () => ({
       if (format === 'changes') {
         this.refreshMeasurements()
         downloadJson(`${filename}-degisiklikler.json`, makeChangesDocument(id,
-          viewer.noseDeformer?.getChanges() ?? {}, new Date(), Alpine.raw(this.measurementValues)))
+          viewer.noseDeformer?.getChanges() ?? {}, new Date(), Alpine.raw(this.measurementValues), this.activeScenarioLabel || null))
       } else if (format === 'sheet-png' || format === 'sheet-pdf') {
         const { createPafta, encodePafta } = await import('./pafta.js')
         this.refreshMeasurements()
@@ -662,6 +968,7 @@ Alpine.data('app', () => ({
         const sheet = createPafta({
           modelId: this.paftaModelId, before: viewer.beforeModel, after: viewer.model, target: this.framingTarget('face'),
           changes: viewer.noseDeformer?.getChanges() ?? {}, measurements: Alpine.raw(this.measurementValues),
+          scenario: this.activeScenarioLabel || null,
         })
         const file = await encodePafta(sheet, extension)
         downloadFile(`${filename}-pafta.${extension}`, file, file.type)
@@ -690,9 +997,13 @@ Alpine.data('app', () => ({
       modelVertexMap = null
       modelAnchors = null
       await viewer.loadGLB(file)
+      this.closePhotoComparison()
+      this.photoSlot = ''
+      this.photoCameras = {}
       this.info = { ...viewer.info(), name: file.name }
       this.exportModelId = file.name.replace(/\.[^.]+$/, '')
       this.paftaModelId = null
+      this.loadScenarios()
       this.currentView = 'front'
       this.status = `${file.name} yüklendi`
     } catch (e) {
@@ -710,12 +1021,22 @@ Alpine.start()
 
 // Klavye kısayolları: 1-6 standart görünümler
 const keys = Object.keys(VIEWS)
+const appData = () => Alpine.$data(document.querySelector('[x-data]'))
 window.addEventListener('keydown', (e) => {
-  const app = Alpine.$data(document.querySelector('[x-data]'))
+  const app = appData()
   if (app.screen !== 'editor' || e.defaultPrevented) return
   const target = e.target
   const writing = target.isContentEditable || target.matches?.('textarea, select, input:not([type="range"])')
   if (writing) return
+  if (e.key === 'Escape' && app.presentation) {
+    app.exitPresentation()
+    return
+  }
+  if (e.code === 'Space' && !e.repeat && app.layout === 'single' && !target.matches?.('button, summary, [role="slider"]')) {
+    e.preventDefault()
+    app.startHoldBefore()
+    return
+  }
   if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === 'z') {
     e.preventDefault()
     if (e.shiftKey) app.redoNose()
@@ -725,3 +1046,8 @@ window.addEventListener('keydown', (e) => {
   const i = Number(e.key) - 1
   if (!e.ctrlKey && !e.metaKey && !e.altKey && i >= 0 && i < keys.length && target.tagName !== 'INPUT') app.setView(keys[i])
 })
+
+window.addEventListener('keyup', (e) => {
+  if (e.code === 'Space') appData().stopHoldBefore()
+})
+window.addEventListener('blur', () => appData().stopHoldBefore())

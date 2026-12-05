@@ -11,7 +11,7 @@ export function renderMeasurementLabels(viewer, guides, overlay, state) {
     overlay.appendChild(group)
     const labels = MEASUREMENTS.map(({ id, label, unit, digits }) => {
       const element = document.createElement('span')
-      element.className = 'absolute left-0 top-0 rounded bg-white/95 px-1.5 py-0.5 text-xs font-semibold whitespace-nowrap text-sky-900 shadow-sm'
+      element.className = 'measure-label'
       group.appendChild(element)
       return { id, label, unit, digits, element }
     })

@@ -54,7 +54,7 @@ export class MeasurementGuides {
     this.group = new Group()
     this.group.visible = false
     scene.add(this.group)
-    this.material = new LineBasicMaterial({ color: 0x075985, depthTest: false, depthWrite: false, toneMapped: false })
+    this.material = new LineBasicMaterial({ color: 0x5a3fa0, depthTest: false, depthWrite: false, toneMapped: false })
     this.sides = { before: new Map(), after: new Map() }
   }
 
