@@ -59,5 +59,8 @@ class Context:
     out_dir: Path       # outputs/{id}/  (sunulur)
     work_dir: Path      # workspace/uploads/{id}/ (sunulmaz)
     safe_mode: bool = False
+    # Güvenli modda video kareleri normalde kullanılmaz; yalnız video yüklendiyse (fotoğraf yok)
+    # runner bunu True yapar ve kareler A ile B'de yine kullanılır. Siluet yine kapalı kalır.
+    allow_frames: bool = False
     warnings: list[dict] = field(default_factory=list)  # kullanıcıya giden Türkçe uyarılar
     debug: dict[str, Any] = field(default_factory=dict)  # geliştirici notları (sayısal, görüntüsüz)

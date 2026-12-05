@@ -99,7 +99,7 @@ def main() -> None:
     tex = b_texture.bake_texture(views, geometry, ctx)
     assert tex.rgb is not None and tex.rgb.shape == (2048, 2048, 3)
     assert tex.metrics["camera_source"] == "geometry_cameras"
-    assert set(tex.metrics["views_used"]) == {"front", "right_45"}
+    assert set(tex.metrics["views_used"]) == {"front", "right_45_f1"}
 
     # 2. Durum: safe_mode=True iken video frame dışlanmalı
     ctx_safe = Context(model_id="_test_runner_b_safe", out_dir=out_dir, work_dir=work_dir, safe_mode=True)

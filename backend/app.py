@@ -108,6 +108,16 @@ async def lifespan(app: FastAPI):
     log.info("Face Landmarker %s (%.0f ms)", "hazır" if ok else "YOK", (time.perf_counter() - t0) * 1000)
     if not config.TEMPLATE_GLB.exists():
         log.warning("assets/flame_base.glb yok: /api/reconstruct yer tutucu kafa döner")
+
+    def _warmup_texture() -> None:
+        try:
+            from pipeline import texture
+            texture.warmup_texture_models()
+            log.info("Doku UV önbelleği ve segmenter ısındı")
+        except Exception as exc:
+            log.warning("Doku ön-yükleme atlandı: %s", exc)
+
+    threading.Thread(target=_warmup_texture, name="texture-warmup", daemon=True).start()
     yield
 
 

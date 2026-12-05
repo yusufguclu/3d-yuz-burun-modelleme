@@ -49,7 +49,7 @@ D işini bitirince siluet ve ±45° konturda bize katılır.
 
 **Uçtan uca (D'nin sunucusu, 127.0.0.1, 3 foto + video):** 12 görünüm (3 foto + 9 video karesi; 2 yüzsüz profil adayı oturtmaya girmiyor), burun hatası 0,74–1,3 mm, toplam **4,0–5,7 sn** (geometri 2,1–2,3 sn). torch 4 iş parçacığına sabit: 14 iş parçacığıyla sunucuda geometri 10,8 sn'ye çıkıyordu. GPU bu boyutta daha yavaş (4,3 sn, çağrı maliyeti).
 
-**Dikkat:** D'nin sunucusu açılışta `outputs/`'u temizliyor → `outputs/debug/` (nokta önbelleği, bindirmeler) gider; `detect_landmarks.py` + `fit_folder.py` ile yeniden üretilir. D yuva adlarını `right_45` biçimine çevirdi (bizim kod etkilenmiyor).
+**Dikkat:** D'nin sunucusu açılışta `outputs/`'u temizliyor; geliştirme araçlarının çıktıları bu yüzden artık `workspace/debug/<klasör>/` altında (gitignore'da, sunucu temizliği dokunmuyor). **Etkinlik sonunda `workspace/debug` elle silinmeli** (yüz görselleri içerir). D yuva adlarını `right_45` biçimine çevirdi (bizim kod etkilenmiyor).
 
 Adım 0 çıktılarının ayrıntısı: `assets/README.md`.
 
@@ -267,12 +267,49 @@ Süre: ısınmış ~1,1 sn (CPU), ısınma ~2,5 sn. Bölgeye göre en büyük ha
 
 ### Faz 2 (20:00–01:00) → G2 (v0.5, zorunlular 4 yüzde, < 60 sn)
 
-1. [ ] **Ölçek (iris):** ön fotoğrafta `IPD_mm = 11.7 × IPD_px / iris_çapı_px` (iris ve göz bebekleri aynı derinlikte, perspektif sadeleşir). Modeli bu IPD'ye ölçekle. Cetvel ölçümleriyle karşılaştır; FLAME'in kendi ölçeği daha yakınsa varsayılan o. 54–74 mm dışında uyar. Belirsizlik ±%4 (sunumda söylenecek).
-2. [ ] **Profil kaynağı:** ±90° fotoğraf varsa o; yoksa D'nin `roles` içinde `silhouette` olan video kareleri (yüzsüz profil adayı, taraf başına bir; \|yaw\| ≥ 60° yüzlü kareler). MediaPipe ~59°'de yüzü kaybediyor.
-3. [ ] **Profil kamerası:** profil karelerinde nokta YOK (D'nin ölçümü) → yaw ±90° başlangıç (taraf `slot`'tan), video karesinin odak/çözünürlüğüyle; burun hariç alın–dudak–çene konturuyla 2D benzerlik ICP'si. Kişi maskesi (selfie multiclass) ile siluet çıkar.
-4. [ ] **±45° burun konturu → `silhouettes.json`** (D katılır): ten tene durduğu için maske ayıramaz, kenar tabanlı. MediaPipe burun noktalarıyla ilgi bölgesi → bilateral filtre + Scharr → kaba modelin izdüşen konturuna dik doğrultuda ±15 px içinde kenar ara → nasion → pronasale → subnazale boyunca 40 nokta. Debug görseli yalnız yerelde. Hedef < 3 sn.
-5. [ ] **Burun modları (ince ayarın 1. adımı, ~1 saat):** yalnız şekil sütunları (0–299). Burun bölgesi köşelerini kenarda 0'a inen ağırlıkla çarp → SVD → ~20–30 mod. Bir kez hesapla, önbelleğe al (`.npz`, repoya girmez). 2. aşamada β donuk; mod katsayıları α (öncül ‖α‖²) üç veri terimine oturtulur: burun noktaları, profil/video siluetı, ±45° kontur. Modların anlamını (kemer, kalkıklık…) render'la doğrula. **Kendi kapatma anahtarı olsun;** güvenli modda yalnız burun noktalarıyla çalışır.
-6. [ ] **Serbest burun düzeltmesi (modlardan sonra):** burun siluet köşelerini fotoğraf konturuna it. Cezalar: Laplace yumuşaklık + küçüklük ‖Δ‖². Varsayılan simetrik, |Δ| ≤ 6 mm, kenarda 0'a düşen ağırlık. **Ortalama kontur sapması eşiği aşarsa otomatik kapat ve logla.**
+1. [x] **Ölçek (iris)** — `backend/pipeline/scale.py` (dal `feat/a-iris-olcek`, PR #8 birleşince açılacak)
+   - Karşıdan görünümlerde (oturtulmuş kameradan ±20°; fotoğraf varsa yalnız fotoğraflar) `IPD_yakın = 11,7 × IPD_px / iris_yatay_çapı_px`; iki iris çapı %15'ten fazla farklıysa görünüm atlanır.
+   - **Yakınsama düzeltmesi:** kişi yakındaki kameraya bakıyor, gözler içe dönük → `IPD_uzak = IPD_yakın + 2 · 11 mm · sin θ`, θ oturtulmuş kameranın göz uzaklığından (ölçekten bağımsız). FLAME'in gözleri paralel → uzak IPD ile karşılaştırılır.
+   - Mesh ve kamera `t`'si s = IPD_uzak / IPD_model ile ölçeklenir; izdüşüm değişmez (0,0001 px). 54–74 mm dışında ölçek uygulanmaz + uyarı. `metrics.scale`'de görünüm başına ayrıntı.
+   - Anahtar: **varsayılan `flame`** (ölçek uygulanmaz, yalnız ölçülür); `BURUN_SCALE=iris` → iris ölçeği uygulanır.
+   - Göz bebeği köşeleri: FLAME 4051 (sol, +X), 4597 (sağ, −X). MediaPipe iris: 468–472 kişinin sağ gözü, 473–477 sol göz; yatay çap 469↔471 / 474↔476.
+   - **yuz-tuna:** IPD yakın 58,0 mm → uzak **60,7 mm**; oturtulmuş FLAME IPD 63,35 mm → ölçek **0,9585** (−%4,2). Ölçekli: burun uzunluğu 49,6 mm, kanat tabanı 34,1 mm, kafa 21 × 31 × 22 cm.
+   - [x] **Cetvel doğrulaması (yuz-tuna):** cetvel **64–65 mm**. FLAME 63,35 mm (−1,2), iris yatay çap 60,7 mm (−3,8), iris dikey çap 64,2 mm (−0,5). Plan kuralı gereği **varsayılan FLAME ölçeği**. Dikey çaplı tahmin cetvele en yakın ama tek kişi; göz kapağı dikey çapı kırpabilir, bu yüzden yalnız kaydediliyor (`ipd_far_mm_vertical`).
+   - [ ] **Yöntemi veriyle seç:** diğer takım yüzlerinin cetvel IPD'si + `fit_folder.py` çıktısındaki yatay/dikey/FLAME değerleri. Hangisi ortalamada cetvele en yakınsa varsayılan o (2–3 kişi yeterli). Not: FLAME ölçeği şekil öncülü yüzünden nüfus ortalamasına (~63 mm) yakın kalır; ortalamadan uzak kişilerde iris yöntemi avantajlı olabilir.
+   - Belirsizlik: iris çapı kişiden kişiye ±0,5 mm → ölçekte ±%4 (sunumda sınır olarak söylenecek).
+2. [x] **Profil kaynağı** (dal `feat/a-profil-siluet`): `roles` içinde `silhouette` olan görünümler (±90° foto, videonun yüzsüz profil adayı, |yaw| ≥ 60° kare). `backend/pipeline/silhouette.py`:
+   - Segmentasyon (selfie multiclass) → **yalnız baş sınıfları (yüz teni + saç)**: profilde gövde kameraya dönük kalıyor, omuz/giysi çene–ağız hizasında yüzün önüne taşıyor; tüm kişi maskesi konturu bozuyordu.
+   - Bakış yönü: yüz teni merkezi saç merkezinin önünde. Ön kontur: satır başına yüz tarafındaki en uç piksel.
+   - **Kadraj kontrolü:** yüz konturunun > %5'i kare kenarındaysa görünüm atlanır. yuz-tuna videosunda sağ profil karesi bu yüzden reddediliyor (%34; burun ucu kadraj dışında) — video çok yakından çekilmiş.
+3. [x] **Profil kamerası:** başlangıç = fotoğrafta burun ucu (yüzün alt %70'inde en önde) + burun kökü (uç ile alın arasında en geri) ↔ modelin pronasale + nasion çapaları (2 nokta = tam 2B benzerlik). Sonra burun dışı konturda (kaş+5 mm … burun bandı üstü, burun bandı altı … çene) 2B benzerlik ICP'si. Perçem (kaş üstü) ve burun bandı katılmaz. Yan açı 55–105° / eğim ±20°, kabadan inceye (10° sonra 5°). Burun dışı hata > 2,5 mm ise görünüm atlanır.
+   - yuz-tuna sol kare: 65° yan açı (yarım profil), burun dışı hata **≈1,0 mm** (ilk denemede perçem yüzünden 7,5 mm'ydi).
+4. [x] **±45° burun konturu** — `backend/pipeline/nose_edges.py`. **Rapor yalnız 3 fotoğrafı (ön, ±45°) zorunlu tutuyor**; profil/video olmayabilir → bu yol zorunlu. Oturtma kamerası olan ve 25°–75° dönük her görünümde: model burun siluetı (burnun baktığı taraftaki en dış nokta, burun kökü–uç arası) izdüşürülür, fotoğrafta ± %4,5 yüz yüksekliği içinde en güçlü yatay kenar (bilateral + Scharr) aranır; komşudan sıçrayanlar atılır. Bulunanlar profil siluetıyla aynı biçimde modlara ve serbest düzeltmeye girer. Anahtar `BURUN_NOSE_EDGES=0`. Fikir ve başlangıç parametreleri Ayberk'in `feat/nose-refine` dalından (o dal bunun yerine birleştirilmedi; aynı dosyayı yazıyordu).
+   - **Adil karşılaştırma** (elde tutulan sağ profil fotoğrafı, hakem kamerası düzeltilmemiş modelle bir kez bulunup sabit): burun bandı |fark|
+     - yalnız 3 foto: düzeltme yok 2,87 mm (+1,40) · Ayberk 2,51 (+0,67) · **bizim 2,10 (+0,45)**
+     - 3 foto + video: yok 2,49 (+1,34) · Ayberk 1,78 (−0,71) · **bizim 1,56 (+0,08)**
+   - Akışta yalnız 3 foto: her çapraz fotoğrafta ~63 kenar noktası; kontur farkı 3,95 → 1,59 (modlar) → 1,32 mm (serbest); burun noktası 1,14 → 1,07 mm; toplam **7,9 sn** (doku CUDA 2,6 sn).
+   - Not: hakemi her model için yeniden hizalamak yanıltıcıydı (burun değişince ICP başka yerel çözüme düşüyor) → sabit hakem kamerası.
+5. [x] **Burun modları** — `backend/pipeline/nose_modes.py`, akışta `nose.py` (`refine_nose`). Şekil sütunları × burun kenar ağırlığı → SVD → 25 mod; deformasyon `w ⊙ (S_burun · v_k)` (burun dışı köşeler hiç oynamaz, ölçüldü 0,000 mm). α: profil siluetı (burun bandında foto–model siluet köşesi yatay farkı, mm) + 3 fotoğrafta burun noktaları (önden genişlik korunsun) + öncül λ‖α‖² (λ = 4), |α_k| ≤ 3. Gauss-Newton, siluet köşeleri her yinelemede yeniden seçilir. Düzeltme profil farkını azaltmazsa uygulanmaz. Anahtar `BURUN_NOSE=0`.
+   - yuz-tuna (geliştirme, 3 foto): profil farkı 3,3 → **1,8 mm**, burun noktası 1,21 → 1,16 mm; uç çıkıklığı 13,5 → 14,8 mm, rhinion 1,7 mm öne (kemer yönünde), kanat tabanı 35,6 → 37,2 mm.
+   - Akışta (12 görünüm): profil farkı 4,8 → **3,3 mm**, burun noktası 1,05 → 1,06 mm, en büyük yer değiştirme 2,2 mm. Toplam 21–24 sn (burun aşaması 6,4 sn — hızlandırılabilir; doku 12–13 sn).
+   - Kalan ~3 mm → madde 6 (serbest düzeltme).
+   - Geliştirme araçları: `profile_dev.py` (kontur), `profile_cam_dev.py` (kamera + burun farkı), `nose_dev.py` (modlar; `nose_fit_*.jpg`, `fit_nose.obj`).
+6. [x] **Serbest burun düzeltmesi** — `backend/pipeline/nose_free.py`, `nose.py`'de modlardan sonra. Bilinmeyen: burun köşelerinin 3B yer değiştirmesi, uygulanan = kenar ağırlığı × δ (yanakla birleşimde basamak yok). Veri: profil siluetı + 3 fotoğrafta burun noktaları. Ceza: Laplace yumuşaklık (λ = 10), küçüklük, simetri (ayna köşeler, `nose_mask.json`). |Δ| ≤ 6 mm. 4 yineleme. Analitik izdüşüm türevleri.
+   - **λ seçimi (ölçüldü):** 30 → profil 1,45 / düzgünlük 0,51 mm; **10 → 1,41 / 0,75**; 3 → 1,42 / 2,11; 1 → 1,21 ama düzgünlük 4,8 mm ve 6 mm sınırına dayanıyor (dikenli → A5 riski).
+   - **Güvenlik:** profil iyileşmezse, burun noktaları > 0,3 mm kötüleşirse ya da düzgünlük > 1,5 mm ise uygulanmaz. Anahtar `BURUN_NOSE_FREE=0`.
+   - yuz-tuna geliştirme (3 foto): modlar 3,3 → 1,79, serbest → **1,41 mm**; burun noktası 1,16 → 0,93 mm; uç çıkıklığı 14,8 → 15,6 mm.
+   - **Akışta (12 görünüm):** 4,78 → modlar 3,32 → serbest **2,79 mm**; burun noktası 1,05 → **0,82 mm**; düzgünlük 1,08 mm; toplam yer değiştirme maks 3,4 mm. Toplam 24,6 sn (geometri 9,1, burun 7,9, doku 13,3).
+   - [ ] Akıştaki başlangıç farkı (4,78) geliştirmedekinden (3,30) neden büyük: 12 görünümlü oturtma (video kareleri) burnu mu geri çekiyor, yoksa video karesinin odak uzaklığı mı? İncele.
+   - Kalan sistematik sapma +0,6–0,8 mm (model hafif geride).
+
+**Gerçek ±90° profil fotoğraflarıyla (yuz-tuna, 5 foto + video, 1200×1600):**
+- Video karesi (65° yarım profil) kemeri göstermiyordu: karede kök–uç doğrusundan öne çıkma yalnız 1,75 mm; algoritma o kareye ±0,5 mm oturuyordu ama veride kemer yoktu.
+- Profil fotoğrafında **saç perçemi** kaşın hemen üstünde 15–40 mm "alın" gibi görünüp hizalamayı bozuyordu → kontur noktasına sınıf etiketi (`skin`): hizalama ve burun ucu/kök tespiti yalnız **yüz teni** noktalarıyla; saç noktalarına 12 px'ten yakın ten noktaları ve çene altı (yüz maskesi altı + 15 mm) hariç; üst sınır burun kökü + 10 mm.
+- Burun ucu+kökü ICP sabitlemesi denendi, zararlı (model burnu farklı) → kapalı. Hata iki yönlü ölçülüyor (model→foto, foto→model). 90° yuvasındaki fotoğrafa açı öncülü (90° ± 10°), eğim ±10°. Profil görüntüsü uzun kenar ≤ 1200 px'e küçültülür.
+- Sağ profil fotoğrafı: 90°, hizalama **0,95 mm**; burun sırtında fark +4,5…+5,8 mm → serbest sonrası **+0,1…+1,6 mm** (sırt ~4–5 mm öne geldi). Sol profil fotoğrafı hizalanamadı (3–4 mm) → güvenlik eşiğiyle reddedildi.
+- Akışta: profil farkı 4,4 → 2,73 (modlar) → 2,35 mm (serbest), burun noktası 1,15 → 0,96 mm, düzgünlük 1,46 mm, toplam yer değiştirme maks 5 mm; toplam 32,5 sn (burun 9,9, doku 17,5).
+- Serbest adım düzgünlük sınırını aşarsa bir kez 3× yumuşaklıkla yeniden denenir.
+- [ ] Sol profil fotoğrafı neden hizalanmıyor (3–4 mm): poz, sakal ya da kontur; incele.
 7. [ ] **Önden düzeltme:** kanat tabanı genişliği ve burun orta hattının yanal sapması (ön fotoğraf noktalarından).
 8. [ ] **Bütünlük:** boyun deliğini kapat (alttan bakınca kafanın içi görünmesin), göz kürelerini koru; sivri/basamak/çatlak kontrolü.
 
