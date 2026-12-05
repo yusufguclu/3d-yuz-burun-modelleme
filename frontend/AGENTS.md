@@ -1,0 +1,91 @@
+# Ön yüz (Kişi C) — Codex için çalışma kuralları
+
+Bu dosya ön yüz görevlerinin TEK bağlam kaynağıdır. PLAN.md'yi (563 satır) baştan okuma; yalnız prompt açıkça bir bölüm isterse o bölüme bak.
+
+## Proje (3 satır)
+Telefonla çekilmiş ön ve ±45° fotoğraflardan kişiye özgü, dokulu FLAME kafası üretilir (arka uç, Python). Ön yüz modeli gösterir, 12 burun aracıyla mm/derece düzenletir, öncesi/sonrası karşılaştırır ve dışa aktarır. 24 saatlik hackathon: çalışan ve sağlam MVP, gösteriş değil.
+
+## Değişmez kurallar
+- Düz JavaScript (ES modülleri). TypeScript, React, yeni npm bağımlılığı YOK. `three/addons/*` serbest. Kütüphaneler npm'den, CDN yok.
+- Arayüz metinleri Türkçe, teknik olmayan dil. Büyük, net kontroller (hekim + hasta birlikte bakar).
+- `data/`, `outputs/` ve herhangi bir yüz fotoğrafı/videosu: ASLA açma, okuma, listeleme. Kişisel veri.
+- Her görev sonunda `npm run build` hatasız olmalı. Değişiklikleri dosya dosya kısaca özetle.
+- Motor (`src/engine/`) UI'dan bağımsız saf JS/Three.js kalır; UI (Alpine) motoru yalnız public metotlarla çağırır.
+- Motora Alpine reaktif nesnesi verme: `Alpine.raw(...)` ile ham nesne ver.
+- Bir public API'yi ya da JSON şemasını değiştirirsen bu dosyadaki ilgili satırı da güncelle.
+
+## Koordinat ve birim sözleşmesi
+- Sahne ve dosyalar METRE (glTF/FLAME). Kaydırıcı, ölçüm ve JSON: mm ve derece. 1 mm = 0.001.
+- +Y yukarı, yüz +Z'ye bakar. +X = kişinin SOLU (`_l`), −X = kişinin SAĞI (`_r`).
+- "Sağ profil (+90°)" kamerası kişinin sağında (−X) durur; burun ekranın sağına bakar.
+- FLAME: 5023 vertex, sabit numaralar. Dokulu GLB'lerde UV dikişleri vertex'leri çoğaltabilir (>5023). Bu yüzden araçlar vertex numarasıyla değil ÇAPA KOORDİNATLARIYLA çalışır; aynı konumdaki kopyalar aynı hareketi alır.
+
+## Dosya haritası
+- `index.html` — tüm ekranlar (Alpine `x-data="app"`): yükleme ekranı ve editör.
+- `src/main.js` — Alpine `app`: ekran durumu, yükleme/kronometre, araç değerleri, geçmiş, dışa aktarma.
+- `src/api.js` — arka uç istemcisi (`check`, `reconstruct`, `purge`, `outputPath`). Mock modu `?mock`.
+- `src/config.js` — `MOCK_API`.
+- `src/engine/scene.js` — `Viewer`: sahne, ışık, kamera, `loadGLB`, `loadPlaceholder`, `setView(name)`, `setLayout('split'|'curtain'|'single')`, `setCurtainPosition(fraction)`, `comparisonPasses()`, `setFraming(target, radius, view?, animate?)`, `setDifferenceMap(enabled)`, `renderNextFrame()`, `info()`. `model` = sonrası, `beforeModel` = öncesi (asla deforme edilmez); `headMesh` ve `beforeHeadMesh` ana mesh'ler.
+- `src/engine/differenceMap.js` — sonraki yüzey için orijinal normale izdüşürülen işaretli fark, ±4 mm.
+- `src/engine/measurements.js` — `ModelMeasurements.read()`, en yakın çapa köşelerinden öncesi/sonrası ölçümleri. `src/engine/measurementGuides.js` çizgileri, `src/measurementLabels.js` panel başına etiketleri çizer.
+- `src/engine/vertexPicker.js` — `VertexPicker`, karşılaştırma düzenine göre kafa mesh'inde köşe seçimi ve çapa ataması. `Viewer.onComparisonPass(pass)` ile çapa işaretleri yalnız Öncesi görünümünde çizilir. `src/pickerLabels.js` bunların HTML etiketlerini çizer.
+- `src/modelExport.js` — GLB, OBJ, PNG ve değişiklik JSON'u dışa aktarma.
+- `src/pafta.js` — bağımsız sahnede altı görünüm çifti, A4 yatay PNG/PDF pafta.
+- `src/engine/noseTools.js` — `NoseDeformer(mesh, toolsConfig, vertexMap?, noseMask?, modelAnchors?, flameAnchors?)`: `apply(values)` (her seferinde orijinalden hesaplar), `reset()`, `getChanges()`, `verify()` (ölçüm ve korunan noktaların yanında `max_dönüş`, `ters_dönen`).
+- `vite.config.js` — `publicDir: '../assets'`; `/api` ve `/outputs` → `VITE_API_TARGET` (varsayılan `http://127.0.0.1:8000`). `server.host` yalnız `VITE_HOST=1` ise açık.
+- `../assets/` (ortak, repo kökünde):
+  - `flame_base.glb` / `.obj` — FLAME ortalama kafası (UV ve doku yok).
+  - `nose_tools.json` — araç tanımları (panel buradan üretilir). `direction_from` iki çapadan yönü, `region.ramp` çizgisel artışı ve `region.tube` sabit eksen ağırlığını tanımlar. `midline_from` yüz orta hattını, `centerline` düzeltilecek burun eksenini belirler.
+  - `flame_anchors.json` — çapa noktaları: `vertex`, `template_m`, `offset_from_tip_mm`.
+
+## Çapalar
+İsimler: glabella, nasion, rhinion, supratip, pronasale, columella, subnasale, labrale_superius, dorsum_r/l, alar_crest_r/l, alar_base_r/l, endocanthion_r/l (son ikisi henüz seçilmedi).
+Kaynak önceliği: (a) arka ucun `model.json` → `anchors` koordinatları; (b) mesh tam 5023 vertex ise `flame_anchors.json` vertex numaralarının güncel konumu; (c) `offset_from_tip_mm` + bulunan burun ucu.
+Korunan noktalar: glabella ve labrale_superius hiçbir araçta 0.1 mm'den fazla hareket etmez.
+
+## Deformasyon kuralları
+- Ağırlık: d ≤ core → 1; core < d < R → (1 − t²)³, t = (d−core)/(R−core); d ≥ R → 0 (kompakt, basamaksız).
+- Tipler: `translate` (yön × değer), `symmetric_x` (x' = midX + (x−midX)·(1 + v·w/W0), orta hatta süreksizlik yok), `rotate` (pivot çapası etrafında X ekseni; POZİTİF = burun ucu YUKARI), `straighten` (% ile orta hatta çek).
+- Kabul ölçütleri: iki uç değerde üçgen ters dönmesi yok. Başlangıçta öne bakan (normal.z > 0,2), alanı 0,5 mm² üzerindeki üçgenlerin normal dönüşü 35° altında kalır. Dönme aracının sınırı mutlak araç değeri + 20° olur. Çekirdek ölçüm hatası 0,05 mm / 0,5° altında kalır.
+
+## Arka uç API (göreli adresler)
+| Uç | Girdi | Çıktı |
+|---|---|---|
+| POST /api/check | tek dosya (`file`) | `{slot, yaw, warnings}` |
+| POST /api/reconstruct | `files` (herhangi sıra), ops. `manual_slots` JSON | `{model_id, model_url, model_json_url?, stage_times, warnings, anchors?}` |
+| GET /outputs/{id}/… | — | model.glb, model.obj + .mtl + texture.png, model.json |
+| POST /api/purge | — | tüm yüklenen/üretilen veriyi siler |
+400 yanıtında `{"detail": "..."}` aynen kullanıcıya gösterilir. Yuvalar: front, right_45, left_45, right_90, left_90, video. Formatlar: jpg, jpeg, png, heic, heif, webp, mp4, mov.
+
+## Kronometre (F18, hız bonusu)
+İlk dosya bırakıldığında başlar, model ekranda ilk kez çizildikten sonra (`renderNextFrame`) durur. Editörde kalıcı rozet.
+
+## Kamera (F7)
+Otomatik kamera varsayılan olarak açık ve yalnız araç değişiminde referans görünümüne döner. Aynı araçta elle ayarlanan açı ve Yüz/Burun seçimi korunur. Referans düğmeleri otomatik kamera kapalıyken de çalışır.
+
+## Değişiklik JSON'u (F12)
+```json
+{"model_id":"yuz-1","app_version":"v1.0","units":{"length":"mm","angle":"deg"},
+ "changes":[{"tool":"dorsal_hump","label":"Burun sırtı kemeri","value":-2.0,"unit":"mm"}],
+ "measurements":{"before":{},"after":{}},"created_at":"2026-12-06T12:34:00+03:00"}
+```
+Birim "°" ise JSON'da "deg". `measurements.before` ve `measurements.after` ölçülebilen yedi değeri içerir. "Model" dosyası her zaman düzenlenmemiş orijinaldir; düzenlenmiş GLB ayrı.
+
+## 12 araç (id · ad · birim/aralık · referans görünüm · seviye)
+- dorsal_hump · Burun sırtı kemeri · mm −4/+2 · profil · temel
+- tip_projection · Burun ucu çıkıklığı · mm ±4 · profil, alt · temel
+- tip_rotation · Burun ucu kalkıklığı · ° ±15 · profil · temel (pivot subnasale)
+- tip_width · Burun ucu genişliği · mm −3/+1 · ön, alt · temel
+- alar_base_width · Kanat tabanı genişliği · mm −4/+2 · ön, alt · temel
+- dorsal_width · Burun sırtı genişliği · mm ±2 · ön · temel
+- radix · Burun kökü · mm ±3 · profil · ek (nasion çevresinde Z)
+- nose_length · Burun uzunluğu · mm ±5 · profil · ek (uç nasion→uç ekseninde, sırt doğrusal gerilir)
+- columella · Delikler arası köprü · mm ±3 · profil, alt · ek (pozitif değer −Y)
+- alar_flare · Kanat açıklığı · mm ±2 · alt, ön · ek (kanat kenarı dışa)
+- deviation · Eğrilik düzeltme · % 0–100 · ön · ek (asimetrik kısmı yüzde kadar siler)
+- supratip · Uç üstü çukurluğu · mm ±2 · profil, çapraz · ek (pozitif değer −Z)
+
+## Durum (güncel tut)
+Bitti: sahne, 6 görünüm (1–6 kısayol), GLB yükleme + sürükle-bırak, yan yana/perde/tek karşılaştırma, yüz ve burun kadrajı, deformasyon motoru, 12 araç, çoklu referans görünüm, geri al/ileri al/sıfırla, verify(), ölçüm çizgileri (F15), fark haritası (F16), pafta PNG/PDF (F17), mobil düzen ve dokunma kontrolleri (F19), dışa aktarma, köşe seçici, yükleme ekranı + /api/check yerleşimi + kronometre + mock, purge.
+Sırada: fotoğrafla örtüşme görünümü.
+Kapılar: G1 19:30 uçtan uca · G2 01:00 F1–F12 tamam · G3 06:00 özellik dondurma.
