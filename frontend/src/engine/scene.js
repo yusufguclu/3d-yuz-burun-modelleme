@@ -8,6 +8,7 @@ import * as THREE from 'three'
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js'
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js'
 import { clone } from 'three/addons/utils/SkeletonUtils.js'
+import { DifferenceMap } from './differenceMap.js'
 
 // Standart görünümler: yatay açı (azimut, derece) ve dikey açı (yükseklik, derece).
 // azimut 0 = tam karşıdan; pozitif = kişinin SAĞ tarafına doğru dönen kamera.
@@ -36,6 +37,7 @@ export class Viewer {
     this.beforeModel = null
     this.layout = 'split'
     this.curtainPosition = 0.5
+    this.differenceMap = null
     this.headMesh = null       // kafanın ana mesh'i (deformasyon bunun üzerinde yapılacak)
     this.center = new THREE.Vector3()
     this.radius = 0.12         // kafa yarıçapı (metre), model yüklenince güncellenir
@@ -43,6 +45,7 @@ export class Viewer {
     this.frameRadius = 0.075
     this.onChange = () => {}   // UI'a durum bildirmek için
     this.onRender = () => {}
+    this.onComparisonPass = () => {}
 
     // Renderer
     this.renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true })
@@ -114,6 +117,16 @@ export class Viewer {
     this.curtainPosition = THREE.MathUtils.clamp(fraction, 0, 1)
   }
 
+  setDifferenceMap(enabled) {
+    if (enabled && !this.differenceMap && this.beforeHeadMesh && this.headMesh) {
+      this.differenceMap = new DifferenceMap(this.beforeHeadMesh, this.headMesh)
+    } else if (!enabled && this.differenceMap) {
+      this.differenceMap.dispose()
+      this.differenceMap = null
+    }
+    return this.differenceMap !== null
+  }
+
   comparisonPasses() {
     const { width } = this
     if (this.layout === 'single') return [{ before: false, x: 0, width, clipX: 0, clipWidth: width }]
@@ -154,9 +167,14 @@ export class Viewer {
       if (!pass.clipWidth) continue
       if (this.model) this.model.visible = afterVisible && !pass.before
       if (this.beforeModel) this.beforeModel.visible = afterVisible && pass.before
+      this.onComparisonPass(pass)
       renderer.setViewport(pass.x, 0, pass.width, height)
       if (compare) renderer.setScissor(pass.clipX, 0, pass.clipWidth, height)
-      renderer.render(this.scene, this.camera)
+      if (!pass.before && this.differenceMap) {
+        this.differenceMap.render(() => renderer.render(this.scene, this.camera))
+      } else {
+        renderer.render(this.scene, this.camera)
+      }
     }
     if (this.beforeModel) this.beforeModel.visible = false
     if (this.model) this.model.visible = afterVisible
@@ -196,6 +214,7 @@ export class Viewer {
     }
     geometry.computeVertexNormals()
     const head = new THREE.Mesh(geometry, skin)
+    head.userData.proceduralPlaceholder = true
     const eyeMat = new THREE.MeshStandardMaterial({ color: 0x333333 })
     for (const s of [-1, 1]) {
       const eye = new THREE.Mesh(new THREE.SphereGeometry(0.008, 16, 16), eyeMat)
@@ -209,6 +228,7 @@ export class Viewer {
   }
 
   _setModel(obj) {
+    this.setDifferenceMap(false)
     if (this.model) this.scene.remove(this.model)
     if (this.beforeModel) {
       this.scene.remove(this.beforeModel)

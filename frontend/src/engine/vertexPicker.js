@@ -5,11 +5,16 @@ const MM_PER_M = 1000
 export class VertexPicker {
   constructor(viewer) {
     this.viewer = viewer
-    this.group = new Group()
+    this.anchorsGroup = new Group()
+    this.selectionGroup = new Group()
     this.geometry = new SphereGeometry(0.0013, 12, 8)
     this.raycaster = new Raycaster()
     this.markers = []
-    viewer.scene.add(this.group)
+    viewer.scene.add(this.anchorsGroup, this.selectionGroup)
+    viewer.onComparisonPass = pass => {
+      this.anchorsGroup.visible = pass.before
+      this.selectionGroup.visible = this.selected?.before === pass.before
+    }
   }
 
   setModel(deformer, anchorFile) {
@@ -25,7 +30,8 @@ export class VertexPicker {
     const sphere = new Mesh(this.geometry, material)
     sphere.renderOrder = 10
     sphere.position.copy(position)
-    this.group.add(sphere)
+    const group = name ? this.anchorsGroup : this.selectionGroup
+    group.add(sphere)
     this.markers.push({ sphere, name, color })
   }
 
@@ -86,6 +92,7 @@ export class VertexPicker {
     const coordinates = Array.from(new Vector3().fromBufferAttribute(positions, glbIndex))
     const original = Array.from(this.deformer.originalPositions.subarray(glbIndex * 3, glbIndex * 3 + 3))
     this.selected = {
+      before: pass.before,
       vertex: this.deformer.vertexMap?.[glbIndex] ?? glbIndex,
       coordinatesMm: coordinates.map(m => m * MM_PER_M),
       offsetMm: coordinates.map((m, axis) => (m - tip[axis]) * MM_PER_M),

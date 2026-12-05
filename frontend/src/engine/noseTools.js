@@ -1,7 +1,34 @@
+import { Vector3 } from 'three'
+
 const MM = 0.001
 const FLAME_VERTEX_COUNT = 5023
 const SEAM_TOLERANCE = 1e-6
 const PROTECTED_ANCHORS = ['glabella', 'labrale_superius']
+
+function compactWeight(distanceSquared, core, radius) {
+  if (distanceSquared >= radius ** 2) return 0
+  if (distanceSquared <= core ** 2) return 1
+  const t = (Math.sqrt(distanceSquared) - core) / (radius - core)
+  return (1 - t ** 2) ** 3
+}
+
+function projection(start, end) {
+  if (!start || !end) return null
+  const [dx, dy, dz] = end.map((value, i) => value - start[i])
+  const lengthSquared = dx ** 2 + dy ** 2 + dz ** 2
+  if (!lengthSquared) return null
+  return {
+    direction: [dx, dy, dz].map(value => value / Math.sqrt(lengthSquared)),
+    at: (x, y, z) => ((x - start[0]) * dx + (y - start[1]) * dy + (z - start[2]) * dz) / lengthSquared,
+    distanceSquared: (x, y, z, t) =>
+      (x - start[0] - dx * t) ** 2 + (y - start[1] - dy * t) ** 2 + (z - start[2] - dz * t) ** 2,
+  }
+}
+
+function faceNormal(out, u, v, a, b, c) {
+  return out.crossVectors(u.subVectors(b, a), v.subVectors(c, a))
+}
+
 
 function findSeams(positions) {
   const cells = new Map()
@@ -98,6 +125,15 @@ export class NoseDeformer {
         this.anchors[name] = point
       }
     }
+    this.toolAnchors = this.anchors
+    if (mesh.userData.proceduralPlaceholder) {
+      // FLAME ofsetleri geçici kafaya yaklaşık uyar. Araç çekirdeklerini yüzeye oturt.
+      this.toolAnchors = Object.fromEntries(Object.entries(this.anchors).map(([name, point]) => {
+        if (modelAnchors?.[name]) return [name, point]
+        const offset = this.nearestVertex(point) * 3
+        return [name, Array.from(this.originalPositions.subarray(offset, offset + 3))]
+      }))
+    }
     this.seams = vertexMap
       ? [...this.glbGroups.values()].filter(group => group.length > 1)
       : findSeams(this.originalPositions)
@@ -155,10 +191,10 @@ export class NoseDeformer {
     const { region } = tool
     const offset = region.offset_mm ?? [0, 0, 0]
     let anchors = (region.anchors ?? [])
-      .map(name => Array.isArray(name) ? this.offsetFromTip(name) : this.anchors[name])
+      .map(name => Array.isArray(name) ? this.offsetFromTip(name) : this.toolAnchors[name])
       .filter(Boolean)
       .map(point => point.map((value, axis) => value + offset[axis] * MM))
-    const center = this.anchors[region.center_on]
+    const center = this.toolAnchors[region.center_on]
     if (center && region.width_mm > 0) {
       // Uç yanları, kanat tepelerinin yönünde orta hattan yarım genişlikte kurulur.
       anchors = anchors.map(point => {
@@ -170,15 +206,43 @@ export class NoseDeformer {
     }
     const [first, second] = anchors
     const width = region.width_mm ?? (second ? Math.hypot(...second.map((value, axis) => value - first[axis])) / MM : 0)
-    const midX = second ? (first[0] + second[0]) / 2 : this.anchors.pronasale?.[0] ?? this.noseTip[0]
+    const midline = tool.midline_from?.map(name => this.anchors[name])
+    const [left, right] = midline ?? [first, second]
+    const midX = left && right ? (left[0] + right[0]) / 2 : this.anchors.pronasale?.[0] ?? this.noseTip[0]
+    const direction = tool.direction_from
+      ? projection(...tool.direction_from.map(name => this.toolAnchors[name]))?.direction
+      : tool.direction
+    const regionData = this.regionWeights(region, anchors)
+    const corrections = tool.type === 'straighten' && this.straighteningOffsets(tool, regionData.indices, midX)
     return {
       ...tool,
-      ...this.regionWeights(region, anchors),
+      ...regionData,
       anchors,
       width,
       midX,
-      pivot: Array.isArray(tool.pivot) ? this.offsetFromTip(tool.pivot) : this.anchors[tool.pivot],
+      direction,
+      corrections,
+      pivot: Array.isArray(tool.pivot) ? this.offsetFromTip(tool.pivot) : this.toolAnchors[tool.pivot],
     }
+  }
+
+  straighteningOffsets(tool, indices, midX) {
+    const points = (tool.centerline ?? []).map(name => this.toolAnchors[name]).filter(Boolean)
+    const axis = projection(points[0], points.at(-1))
+    if (!axis) return indices.map(id => this.flameBase[id * 3] - midX)
+    const samples = points.map(point => ({ t: axis.at(...point), x: point[0] }))
+      .sort((a, b) => a.t - b.t)
+    // Kesitin tamamı orta hatta doğru ötelenir, kesit genişliği korunur.
+    return indices.map(id => {
+      const i = id * 3
+      const t = axis.at(this.flameBase[i], this.flameBase[i + 1], this.flameBase[i + 2])
+      const next = samples.findIndex(sample => sample.t > t)
+      if (next < 0) return samples.at(-1).x - midX
+      if (next === 0) return samples[0].x - midX
+      const a = samples[next - 1]
+      const b = samples[next]
+      return a.x + (b.x - a.x) * (t - a.t) / (b.t - a.t) - midX
+    })
   }
 
   regionWeights(region, anchors) {
@@ -188,8 +252,9 @@ export class NoseDeformer {
     const byId = explicit && new Map(region.vertex_ids.map((id, i) => [id, region.weights[i]]))
     const core = (region.core_mm ?? 0) * MM
     const radius = region.radius_mm * MM
-    const radiusSquared = radius ** 2
-    const [axisStart, axisEnd] = (region.along ?? []).map(name => this.anchors[name])
+    const path = region.ramp ?? region.tube
+    const corridor = path ? projection(...path.map(name => this.toolAnchors[name])) : null
+    const [axisStart, axisEnd] = (region.along ?? []).map(name => this.toolAnchors[name])
     const axis = axisStart && axisEnd && axisEnd.map((value, i) => value - axisStart[i])
     const axisLength = axis ? Math.hypot(...axis) : 0
     const stretch = axisLength && region.axial_radius_mm
@@ -208,13 +273,16 @@ export class NoseDeformer {
           const dz = this.flameBase[offset + 2] - z
           const axial = stretch ? (dx * axis[0] + dy * axis[1] + dz * axis[2]) ** 2 * stretch : 0
           const distanceSquared = dx ** 2 + dy ** 2 + dz ** 2 + axial
-          if (distanceSquared >= radiusSquared) continue
-          if (distanceSquared <= core ** 2) {
-            weight = 1
-            break
-          }
-          const t = (Math.sqrt(distanceSquared) - core) / (radius - core)
-          weight = Math.max(weight, (1 - t ** 2) ** 3)
+          weight = Math.max(weight, compactWeight(distanceSquared, core, radius))
+          if (weight === 1) break
+        }
+        if (corridor && weight < 1) {
+          const x = this.flameBase[offset]
+          const y = this.flameBase[offset + 1]
+          const z = this.flameBase[offset + 2]
+          const t = Math.max(0, Math.min(1, corridor.at(x, y, z)))
+          const envelope = compactWeight(corridor.distanceSquared(x, y, z, t), core, radius)
+          weight = Math.max(weight, envelope * (region.ramp ? t : 1))
         }
       }
       if (weight) {
@@ -249,6 +317,7 @@ export class NoseDeformer {
         const weight = tool.weights[j]
         switch (tool.type) {
           case 'translate':
+            if (!tool.direction) break
             result[offset] += tool.direction[0] * distance * weight
             result[offset + 1] += tool.direction[1] * distance * weight
             result[offset + 2] += tool.direction[2] * distance * weight
@@ -267,7 +336,7 @@ export class NoseDeformer {
             break
           }
           case 'straighten':
-            result[offset] -= (original[offset] - tool.midX) * (value / 100) * weight
+            result[offset] -= tool.corrections[j] * (value / 100) * weight
             break
         }
       }
@@ -331,9 +400,24 @@ export class NoseDeformer {
   }
 
   measureTool(tool) {
+    if (tool.type === 'straighten') {
+      let offset = 0
+      let vertex
+      for (const point of tool.anchors) {
+        const i = this.nearestVertex(point)
+        const probe = tool.indices.indexOf(this.vertexMap ? this.vertexMap[i] : i)
+        const correction = tool.corrections[probe]
+        if (Math.abs(correction) > Math.abs(offset)) {
+          offset = correction
+          vertex = i
+        }
+      }
+      if (!offset) return NaN
+      return -100 * (this.position.getX(vertex) - this.originalPositions[vertex * 3]) / offset
+    }
     const [first, second] = tool.anchors
-    const point = tool.type === 'rotate' ? this.anchors.columella ?? first : first
-    if (!point || (tool.type === 'rotate' && !tool.pivot)) return NaN
+    const point = tool.type === 'rotate' ? this.toolAnchors.columella ?? first : first
+    if (!point || (tool.type === 'rotate' && !tool.pivot) || (tool.type === 'translate' && !tool.direction)) return NaN
     const i = this.nearestVertex(point)
     const base = this.originalPositions
     const position = this.position
@@ -353,7 +437,6 @@ export class NoseDeformer {
       return ((position.getX(i) - position.getX(j)) / before - 1) * tool.width
     }
     const dx = position.getX(i) - base[i * 3]
-    if (tool.type === 'straighten') return -100 * dx / (base[i * 3] - tool.midX)
     return (dx * tool.direction[0] +
       (position.getY(i) - base[i * 3 + 1]) * tool.direction[1] +
       (position.getZ(i) - base[i * 3 + 2]) * tool.direction[2]) / MM
@@ -361,17 +444,30 @@ export class NoseDeformer {
 
   verify() {
     const previous = this.values
+    const faces = this.referenceFaces()
     try {
       return this.tools.map(tool => {
         const first = tool.min < 0 && tool.unit !== '°' ? tool.min : tool.max
         const second = first === tool.min ? tool.max : tool.min
+        const symmetric = tool.type === 'straighten' && tool.corrections.length &&
+          tool.corrections.every(offset => Math.abs(offset) < 1e-8)
+        const unit = symmetric ? 'mm' : tool.unit
         let result
+        let max_dönüş = 0
+        let ters_dönen = 0
+        let shapeOk = faces.some(face => face.measure)
         const protection_mm = Object.fromEntries(PROTECTED_ANCHORS.map(name => [name, 0]))
-        for (const beklenen of [first, second]) {
-          this.apply({ [tool.id]: beklenen })
-          const ölçülen = this.measureTool(tool)
+        for (const value of [first, second]) {
+          this.apply({ [tool.id]: value })
+          const beklenen = symmetric ? 0 : value
+          const ölçülen = symmetric ? this.maximumHorizontalShift() : this.measureTool(tool)
           const hata = Math.abs(ölçülen - beklenen)
           if (!result || hata > result.hata || !Number.isFinite(hata)) result = { beklenen, ölçülen, hata }
+          const shape = this.measureShape(faces)
+          const limit = tool.type === 'rotate' ? Math.abs(value) + 20 : 35
+          max_dönüş = Math.max(max_dönüş, shape.max_dönüş)
+          ters_dönen = Math.max(ters_dönen, shape.ters_dönen)
+          shapeOk = shapeOk && shape.max_dönüş < limit && shape.ters_dönen === 0
           for (const name of PROTECTED_ANCHORS) {
             const index = this.protectedVertices[name]
             if (index === undefined) {
@@ -387,13 +483,57 @@ export class NoseDeformer {
             protection_mm[name] = Math.max(protection_mm[name], mm)
           }
         }
-        const ok = result.hata < (tool.unit === '°' ? 0.5 : 0.05) &&
+        const ok = shapeOk && result.hata < (unit === '°' ? 0.5 : 0.05) &&
           Object.values(protection_mm).every(mm => mm < 0.1)
-        return { tool_id: tool.id, ...result, protection_mm, ok }
+        return { tool_id: tool.id, ...result, unit, protection_mm, max_dönüş, ters_dönen, ok }
       })
     } finally {
       this.apply(previous)
     }
+  }
+
+  referenceFaces() {
+    const index = this.geometry.getIndex()
+    const faces = []
+    const a = new Vector3(), b = new Vector3(), c = new Vector3()
+    const u = new Vector3(), v = new Vector3(), normal = new Vector3()
+    for (let i = 0; i + 2 < (index?.count ?? this.position.count); i += 3) {
+      const ids = index ? [index.getX(i), index.getX(i + 1), index.getX(i + 2)] : [i, i + 1, i + 2]
+      a.fromArray(this.originalPositions, ids[0] * 3)
+      b.fromArray(this.originalPositions, ids[1] * 3)
+      c.fromArray(this.originalPositions, ids[2] * 3)
+      const doubleArea = faceNormal(normal, u, v, a, b, c).length()
+      if (doubleArea < 1e-14) continue
+      normal.divideScalar(doubleArea)
+      faces.push({ ids, normal: normal.clone(), measure: normal.z > 0.2 && doubleArea > MM ** 2 })
+    }
+    return faces
+  }
+
+  measureShape(faces) {
+    const a = new Vector3(), b = new Vector3(), c = new Vector3()
+    const u = new Vector3(), v = new Vector3(), normal = new Vector3()
+    let minCosine = 1
+    let ters_dönen = 0
+    for (const { ids, normal: before, measure } of faces) {
+      a.fromBufferAttribute(this.position, ids[0])
+      b.fromBufferAttribute(this.position, ids[1])
+      c.fromBufferAttribute(this.position, ids[2])
+      faceNormal(normal, u, v, a, b, c)
+      const length = normal.length()
+      const cosine = length < 1e-14 ? -1 : before.dot(normal) / length
+      if (cosine <= 0) ters_dönen++
+      if (measure) minCosine = Math.min(minCosine, cosine)
+    }
+    return { max_dönüş: Math.acos(Math.max(-1, minCosine)) * 180 / Math.PI, ters_dönen }
+  }
+
+  maximumHorizontalShift() {
+    let maximum = 0
+    for (let i = 0; i < this.position.count; i++) {
+      maximum = Math.max(maximum, Math.abs(this.position.getX(i) - this.originalPositions[i * 3]))
+    }
+    return maximum / MM
   }
 
   reset() {

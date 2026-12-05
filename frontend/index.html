@@ -188,6 +188,11 @@
                  @drop.prevent="onDrop($event)">
           <div id="viewer" class="absolute inset-0"></div>
           <div id="picker-labels" x-show="debugPicker" class="pointer-events-none absolute inset-0 overflow-hidden" aria-hidden="true"></div>
+          <div x-show="differenceMapOn" x-cloak class="pointer-events-none absolute bottom-4 right-4 z-10 w-36 rounded-lg bg-white/95 px-3 py-2 text-xs text-slate-700 shadow-sm"
+               role="img" aria-label="Normal yönündeki fark. Mavi eksi dört milimetre, beyaz sıfır, kırmızı artı dört milimetre.">
+            <div class="h-2 rounded-full bg-linear-to-r from-[#2563eb] via-white to-[#dc2626] ring-1 ring-slate-200"></div>
+            <div class="mt-1 flex justify-between tabular-nums"><span>−4</span><span>0</span><span>+4 mm</span></div>
+          </div>
 
           <div x-show="layout === 'split'" class="pointer-events-none absolute inset-0 grid grid-cols-2">
             <div class="border-r border-gray-400/60 pt-4 text-center">
@@ -237,6 +242,8 @@
                       class="rounded-lg px-2 py-2 text-sm font-medium" x-text="mode.label"></button>
             </template>
           </div>
+          <button type="button" @click="toggleDifferenceMap()" :aria-pressed="differenceMapOn" :disabled="!info.vertexCount"
+                  class="mb-3 w-full rounded-lg border border-gray-200 px-2 py-2 text-sm font-medium hover:bg-gray-100 aria-pressed:border-blue-300 aria-pressed:bg-blue-50 disabled:opacity-50">Fark haritası</button>
           <div class="mb-6 grid grid-cols-2 gap-2" role="group" aria-label="Kadraj">
             <button type="button" @click="setFraming('face')" :aria-pressed="framing === 'face'"
                     class="rounded-lg border border-gray-200 px-2 py-1.5 text-sm font-medium hover:bg-gray-100 aria-pressed:border-blue-300 aria-pressed:bg-blue-50">Yüz</button>
@@ -315,7 +322,7 @@
             <div x-show="verification.length" class="mt-2 overflow-x-auto">
               <table class="w-full text-left text-xs tabular-nums">
                 <thead class="text-gray-600">
-                  <tr><th class="p-1" scope="col">Araç</th><th class="p-1" scope="col">Beklenen</th><th class="p-1" scope="col">Ölçülen</th><th class="p-1" scope="col">Hata</th><th class="p-1" scope="col">Glabella / üst dudak</th></tr>
+                  <tr><th class="p-1" scope="col">Araç</th><th class="p-1" scope="col">Beklenen</th><th class="p-1" scope="col">Ölçülen</th><th class="p-1" scope="col">Hata</th><th class="p-1" scope="col">max_dönüş</th><th class="p-1" scope="col">Ters dönen</th><th class="p-1" scope="col">Glabella / üst dudak</th></tr>
                 </thead>
                 <tbody>
                   <template x-for="row in verification" :key="row.tool_id">
@@ -324,6 +331,8 @@
                       <td class="whitespace-nowrap p-1" x-text="row.beklenen.toFixed(2) + ' ' + row.unit"></td>
                       <td class="whitespace-nowrap p-1" x-text="Number.isFinite(row.ölçülen) ? row.ölçülen.toFixed(2) + ' ' + row.unit : 'Ölçülemedi'"></td>
                       <td class="whitespace-nowrap p-1" x-text="Number.isFinite(row.hata) ? row.hata.toFixed(3) + ' ' + row.unit : '—'"></td>
+                      <td class="whitespace-nowrap p-1" x-text="row.max_dönüş.toFixed(1) + '°'"></td>
+                      <td class="p-1" x-text="row.ters_dönen"></td>
                       <td class="whitespace-nowrap p-1"
                           x-text="Object.values(row.protection_mm).every(Number.isFinite) ? Object.values(row.protection_mm).map(mm => mm.toFixed(3)).join(' / ') + ' mm' : 'Ölçülemedi'"></td>
                     </tr>

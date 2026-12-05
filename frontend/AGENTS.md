@@ -25,14 +25,15 @@ Telefonla çekilmiş ön ve ±45° fotoğraflardan kişiye özgü, dokulu FLAME 
 - `src/main.js` — Alpine `app`: ekran durumu, yükleme/kronometre, araç değerleri, geçmiş, dışa aktarma.
 - `src/api.js` — arka uç istemcisi (`check`, `reconstruct`, `purge`, `outputPath`). Mock modu `?mock`.
 - `src/config.js` — `MOCK_API`.
-- `src/engine/scene.js` — `Viewer`: sahne, ışık, kamera, `loadGLB`, `loadPlaceholder`, `setView(name)`, `setLayout('split'|'curtain'|'single')`, `setCurtainPosition(fraction)`, `comparisonPasses()`, `setFraming(target, radius, view?, animate?)`, `renderNextFrame()`, `info()`. `model` = sonrası, `beforeModel` = öncesi (asla deforme edilmez); `headMesh` ve `beforeHeadMesh` ana mesh'ler.
-- `src/engine/vertexPicker.js` — `VertexPicker`, karşılaştırma düzenine göre kafa mesh'inde köşe seçimi, çapa işaretleri ve çapa ataması. `src/pickerLabels.js` bunların HTML etiketlerini çizer.
+- `src/engine/scene.js` — `Viewer`: sahne, ışık, kamera, `loadGLB`, `loadPlaceholder`, `setView(name)`, `setLayout('split'|'curtain'|'single')`, `setCurtainPosition(fraction)`, `comparisonPasses()`, `setFraming(target, radius, view?, animate?)`, `setDifferenceMap(enabled)`, `renderNextFrame()`, `info()`. `model` = sonrası, `beforeModel` = öncesi (asla deforme edilmez); `headMesh` ve `beforeHeadMesh` ana mesh'ler.
+- `src/engine/differenceMap.js` — sonraki yüzey için orijinal normale izdüşürülen işaretli fark, ±4 mm.
+- `src/engine/vertexPicker.js` — `VertexPicker`, karşılaştırma düzenine göre kafa mesh'inde köşe seçimi ve çapa ataması. `Viewer.onComparisonPass(pass)` ile çapa işaretleri yalnız Öncesi görünümünde çizilir. `src/pickerLabels.js` bunların HTML etiketlerini çizer.
 - `src/modelExport.js` — GLB, OBJ, PNG ve değişiklik JSON'u dışa aktarma.
-- `src/engine/noseTools.js` — `NoseDeformer(mesh, toolsConfig, vertexMap?, noseMask?, modelAnchors?, flameAnchors?)`: `apply(values)` (her seferinde orijinalden hesaplar), `reset()`, `getChanges()`, `verify()`.
+- `src/engine/noseTools.js` — `NoseDeformer(mesh, toolsConfig, vertexMap?, noseMask?, modelAnchors?, flameAnchors?)`: `apply(values)` (her seferinde orijinalden hesaplar), `reset()`, `getChanges()`, `verify()` (ölçüm ve korunan noktaların yanında `max_dönüş`, `ters_dönen`).
 - `vite.config.js` — `publicDir: '../assets'`; `/api` ve `/outputs` → `VITE_API_TARGET` (varsayılan `http://127.0.0.1:8000`). `server.host` yalnız `VITE_HOST=1` ise açık.
 - `../assets/` (ortak, repo kökünde):
   - `flame_base.glb` / `.obj` — FLAME ortalama kafası (UV ve doku yok).
-  - `nose_tools.json` — araç tanımları (tek doğru kaynak; panel buradan üretilir).
+  - `nose_tools.json` — araç tanımları (panel buradan üretilir). `direction_from` iki çapadan yönü, `region.ramp` çizgisel artışı ve `region.tube` sabit eksen ağırlığını tanımlar. `midline_from` yüz orta hattını, `centerline` düzeltilecek burun eksenini belirler.
   - `flame_anchors.json` — çapa noktaları: `vertex`, `template_m`, `offset_from_tip_mm`.
 
 ## Çapalar
@@ -43,7 +44,7 @@ Korunan noktalar: glabella ve labrale_superius hiçbir araçta 0.1 mm'den fazla 
 ## Deformasyon kuralları
 - Ağırlık: d ≤ core → 1; core < d < R → (1 − t²)³, t = (d−core)/(R−core); d ≥ R → 0 (kompakt, basamaksız).
 - Tipler: `translate` (yön × değer), `symmetric_x` (x' = midX + (x−midX)·(1 + v·w/W0), orta hatta süreksizlik yok), `rotate` (pivot çapası etrafında X ekseni; POZİTİF = burun ucu YUKARI), `straighten` (% ile orta hatta çek).
-- Kabul ölçütleri: üçgen ters dönmesi yok; çekirdekteki çapa değeri kadar hareket eder (hata < 0.05 mm / 0.5°).
+- Kabul ölçütleri: iki uç değerde üçgen ters dönmesi yok. Başlangıçta öne bakan (normal.z > 0,2), alanı 0,5 mm² üzerindeki üçgenlerin normal dönüşü 35° altında kalır. Dönme aracının sınırı mutlak araç değeri + 20° olur. Çekirdek ölçüm hatası 0,05 mm / 0,5° altında kalır.
 
 ## Arka uç API (göreli adresler)
 | Uç | Girdi | Çıktı |
@@ -74,12 +75,12 @@ Birim "°" ise JSON'da "deg". "Model" dosyası her zaman düzenlenmemiş orijina
 - dorsal_width · Burun sırtı genişliği · mm ±2 · ön · temel
 - radix · Burun kökü · mm ±3 · profil · ek (nasion çevresinde Z)
 - nose_length · Burun uzunluğu · mm ±5 · profil · ek (uç nasion→uç ekseninde, sırt doğrusal gerilir)
-- columella · Delikler arası köprü · mm ±3 · profil, alt · ek (Y yönü)
+- columella · Delikler arası köprü · mm ±3 · profil, alt · ek (pozitif değer −Y)
 - alar_flare · Kanat açıklığı · mm ±2 · alt, ön · ek (kanat kenarı dışa)
 - deviation · Eğrilik düzeltme · % 0–100 · ön · ek (asimetrik kısmı yüzde kadar siler)
-- supratip · Uç üstü çukurluğu · mm ±2 · profil, çapraz · ek (küçük çukur, Z)
+- supratip · Uç üstü çukurluğu · mm ±2 · profil, çapraz · ek (pozitif değer −Z)
 
 ## Durum (güncel tut)
-Bitti: sahne, 6 görünüm (1–6 kısayol), GLB yükleme + sürükle-bırak, yan yana/perde/tek karşılaştırma, yüz ve burun kadrajı, deformasyon motoru, 6 temel araç, çoklu referans görünüm, geri al/ileri al/sıfırla, verify(), dışa aktarma, köşe seçici, yükleme ekranı + /api/check yerleşimi + kronometre + mock, purge.
-Sırada: 6 ek araç, ölçüm çizgileri (F15), fark haritası (F16), pafta PNG/PDF (F17), fotoğrafla örtüşme görünümü, mobil (F19).
+Bitti: sahne, 6 görünüm (1–6 kısayol), GLB yükleme + sürükle-bırak, yan yana/perde/tek karşılaştırma, yüz ve burun kadrajı, deformasyon motoru, 12 araç, çoklu referans görünüm, geri al/ileri al/sıfırla, verify(), fark haritası (F16), dışa aktarma, köşe seçici, yükleme ekranı + /api/check yerleşimi + kronometre + mock, purge.
+Sırada: ölçüm çizgileri (F15), pafta PNG/PDF (F17), fotoğrafla örtüşme görünümü, mobil (F19).
 Kapılar: G1 19:30 uçtan uca · G2 01:00 F1–F12 tamam · G3 06:00 özellik dondurma.

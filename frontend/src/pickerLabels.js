@@ -10,33 +10,28 @@ export function renderPickerLabels(viewer, picker, overlay) {
       previousMarkers = markers
       overlay.replaceChildren()
       annotations = markers.filter(marker => marker.name).map(marker => {
-        const labels = Array.from({ length: 2 }, () => {
-          const label = document.createElement('span')
-          label.className = 'picker-label'
-          label.textContent = marker.name
-          label.style.borderColor = '#' + marker.color.getHexString()
-          overlay.appendChild(label)
-          return label
-        })
-        return { marker, labels }
+        const label = document.createElement('span')
+        label.className = 'picker-label'
+        label.textContent = marker.name
+        label.style.borderColor = '#' + marker.color.getHexString()
+        overlay.appendChild(label)
+        return { marker, label }
       })
     }
 
-    const { camera, height } = viewer
-    const passes = viewer.comparisonPasses()
-    for (const { marker, labels } of annotations) {
+    const { camera, height, width } = viewer
+    const pass = viewer.comparisonPasses().find(item => item.before)
+    overlay.style.clipPath = `inset(0 ${width - (pass?.clipWidth ?? 0)}px 0 0)`
+    for (const { marker, label } of annotations) {
       projected.copy(marker.sphere.position).project(camera)
-      for (const [index, label] of labels.entries()) {
-        const pass = passes[index]
-        const x = pass ? pass.x + (projected.x + 1) * pass.width / 2 : 0
-        const y = (1 - projected.y) * height / 2
-        const visible = pass && x >= pass.clipX && x < pass.clipX + pass.clipWidth &&
-          y >= 0 && y <= height && projected.z >= -1 && projected.z <= 1
-        label.hidden = !visible
-        if (visible) {
-          const flip = x + label.offsetWidth + 8 > pass.clipX + pass.clipWidth
-          label.style.transform = `translate(${x + (flip ? -8 : 8)}px, ${y}px) translate(${flip ? '-100%' : '0'}, -50%)`
-        }
+      const x = pass ? pass.x + (projected.x + 1) * pass.width / 2 : 0
+      const y = (1 - projected.y) * height / 2
+      const visible = pass && x >= pass.clipX && x < pass.clipX + pass.clipWidth &&
+        y >= 0 && y <= height && projected.z >= -1 && projected.z <= 1
+      label.hidden = !visible
+      if (visible) {
+        const flip = x + label.offsetWidth + 8 > pass.clipX + pass.clipWidth
+        label.style.transform = `translate(${x + (flip ? -8 : 8)}px, ${y}px) translate(${flip ? '-100%' : '0'}, -50%)`
       }
     }
   }

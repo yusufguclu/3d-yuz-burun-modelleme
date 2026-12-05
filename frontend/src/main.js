@@ -119,6 +119,7 @@ Alpine.data('app', () => ({
   views: VIEWS,
   layouts,
   layout: 'split',
+  differenceMapOn: false,
   curtainPosition: 0.5,
   framing: 'face',
   currentView: 'front',
@@ -168,6 +169,7 @@ Alpine.data('app', () => ({
     viewer.onChange = () => {
       this.info = viewer.info()
       this.currentView = viewer.currentView
+      this.differenceMapOn = false
       this.exportError = ''
       this.initNose()
     }
@@ -465,7 +467,7 @@ Alpine.data('app', () => ({
     this.verification = results.map(result => ({
       ...result,
       name: tools.find(tool => tool.id === result.tool_id)?.name ?? result.tool_id,
-      unit: tools.find(tool => tool.id === result.tool_id)?.unit ?? '',
+      unit: result.unit ?? tools.find(tool => tool.id === result.tool_id)?.unit ?? '',
     }))
   },
 
@@ -501,6 +503,10 @@ Alpine.data('app', () => ({
   setLayout(layout) {
     viewer.setLayout(layout)
     this.layout = viewer.layout
+  },
+
+  toggleDifferenceMap() {
+    this.differenceMapOn = viewer.setDifferenceMap(!this.differenceMapOn)
   },
 
   setCurtain(fraction) {
