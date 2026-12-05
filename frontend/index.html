@@ -8,10 +8,158 @@
   <body class="h-screen overflow-hidden bg-gray-100 text-gray-900">
     <div x-data="app" class="flex h-full flex-col">
 
+      <main x-show="screen === 'upload'" x-cloak class="min-h-0 flex-1 overflow-y-auto bg-slate-50">
+        <div class="mx-auto w-full max-w-5xl px-4 py-8 sm:px-8 sm:py-10">
+          <header class="mb-7 flex flex-wrap items-baseline justify-between gap-x-6 gap-y-2">
+            <div>
+              <h1 class="text-3xl font-semibold tracking-tight text-slate-900 sm:text-4xl">3D Burun Simülasyonu</h1>
+              <p class="mt-2 text-slate-600">Modelinizi oluşturmak için yüzünüzün üç farklı açıdan fotoğrafını ekleyin.</p>
+            </div>
+            <a href="#editor" @click.prevent="generate(true)" :aria-disabled="generating || checking"
+               :class="(generating || checking) && 'pointer-events-none opacity-50'"
+               class="text-sm font-medium text-blue-700 underline underline-offset-4">Şablonla devam et (test)</a>
+          </header>
+
+          <form @submit.prevent="generate()" :aria-busy="generating">
+            <fieldset :disabled="generating || checking" class="space-y-5 disabled:opacity-65">
+              <label for="upload-files" @dragover.prevent @drop.prevent="addUploads($event.dataTransfer.files)"
+                     class="flex min-h-32 cursor-pointer flex-col items-center justify-center gap-2 rounded-xl border-2 border-dashed border-blue-300 bg-blue-50 px-4 py-5 text-center hover:border-blue-600 focus-within:border-blue-600">
+                <input id="upload-files" type="file" multiple class="sr-only" :accept="acceptFiles" @change="onUploadFile($event)" />
+                <svg class="size-7 text-blue-700" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M12 16V4m-4 4 4-4 4 4M4 15v4a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-4" />
+                </svg>
+                <span class="font-semibold text-slate-900">Fotoğraf ve videolarınızı buraya bırakın</span>
+                <span class="text-sm text-slate-600">veya birden çok dosya seçin · JPG, PNG, HEIC, HEIF, WebP, MP4, MOV</span>
+              </label>
+              <template x-for="group in uploadGroups" :key="group.label">
+                <section :aria-label="group.label">
+                  <h2 class="mb-2 font-semibold text-slate-800" x-text="group.label"></h2>
+                  <div class="grid gap-3 sm:grid-cols-3">
+                    <template x-for="slot in group.slots" :key="slot.id">
+                      <div class="min-w-0 rounded-xl border bg-white p-3"
+                           :class="swapFrom === slot.id ? 'border-blue-500 ring-1 ring-blue-500' : 'border-slate-200'">
+                        <div class="flex items-center gap-3">
+                          <template x-if="uploads[slot.id]?.url">
+                            <img :src="uploads[slot.id].url" alt="" class="size-12 shrink-0 rounded-md object-cover" />
+                          </template>
+                          <svg x-show="!uploads[slot.id] && !slot.video" aria-hidden="true" class="size-12 shrink-0 text-blue-600"
+                               viewBox="0 0 80 64" fill="none" stroke="currentColor" stroke-width="2"
+                               stroke-linecap="round" stroke-linejoin="round">
+                            <g :transform="slot.angle < 0 ? 'translate(80 0) scale(-1 1)' : null">
+                              <path x-show="!slot.angle" d="M25 23c0-10 6-16 15-16s15 6 15 16c0 10-6 18-15 18s-15-8-15-18Z M34 23h1m10 0h1m-6 1-2 6h3m-5 4h8" />
+                              <path x-show="Math.abs(slot.angle) === 45" d="M25 22c0-10 7-15 15-15s13 5 14 14l4 7-4 2c-2 7-7 11-14 11-8 0-15-8-15-19Z M46 22h2m-6 11 7-1" />
+                              <path x-show="Math.abs(slot.angle) === 90" d="M24 23c0-10 7-16 16-16s14 6 14 14l6 8-5 2v5c0 4-5 5-10 4l-8-2c-7-2-13-7-13-15Z M47 22h3" />
+                            </g>
+                            <path :transform="'rotate(' + (slot.angle || 0) + ' 40 52)'" d="M40 59V46m-4 4 4-4 4 4" />
+                          </svg>
+                          <svg x-show="!uploads[slot.id]?.url && (uploads[slot.id] || slot.video)" aria-hidden="true"
+                               class="size-12 shrink-0 p-2 text-slate-500" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                               stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+                            <path d="M6 3h8l5 5v13H5V3Zm8 0v6h5M8 13h8m-8 4h6" />
+                          </svg>
+                          <div class="min-w-0">
+                            <h3 class="text-sm font-semibold text-slate-900" x-text="slot.label"></h3>
+                            <p class="truncate text-xs text-slate-600" :title="uploads[slot.id]?.file.name"
+                               x-text="uploads[slot.id]?.file.name ?? 'Dosya bekleniyor'"></p>
+                          </div>
+                        </div>
+                        <ul x-show="uploads[slot.id]?.warnings.length" class="mt-2 space-y-1 text-xs text-amber-800">
+                          <template x-for="(warning, index) in uploads[slot.id]?.warnings ?? []" :key="index">
+                            <li x-text="warning"></li>
+                          </template>
+                        </ul>
+                        <div x-show="uploads[slot.id] || swapFrom" class="mt-2 flex flex-wrap gap-2">
+                          <button x-show="uploads[slot.id] && !slot.video && !swapFrom" type="button" @click="swapFrom = slot.id"
+                                  class="rounded bg-blue-50 px-2 py-1 text-xs font-medium text-blue-800 hover:bg-blue-100">Yer değiştir</button>
+                          <button x-show="swapFrom && compatibleSlot(uploads[swapFrom], slot.id)" type="button" @click="swapUpload(slot.id)"
+                                  class="rounded bg-blue-50 px-2 py-1 text-xs font-medium text-blue-800 hover:bg-blue-100"
+                                  x-text="swapFrom === slot.id ? 'Vazgeç' : uploads[slot.id] ? 'Bu yuvayla değiştir' : 'Bu yuvaya taşı'"></button>
+                          <button x-show="uploads[slot.id] && !swapFrom" type="button" @click="removeUpload(slot.id)"
+                                  class="rounded px-2 py-1 text-xs font-medium text-slate-600 hover:bg-slate-100">Kaldır</button>
+                        </div>
+                      </div>
+                    </template>
+                  </div>
+                </section>
+              </template>
+
+              <section x-show="unassigned.length" class="rounded-xl border border-amber-200 bg-amber-50 p-3">
+                <h2 class="mb-2 text-sm font-semibold text-amber-900">Yuva seçilmesi gereken dosyalar</h2>
+                <p class="mb-2 text-sm text-amber-900">Devam etmek için bu dosyalara yuva seçin veya fazlalıkları kaldırın.</p>
+                <div class="space-y-2">
+                  <template x-for="entry in unassigned" :key="entry.id">
+                    <div class="flex flex-wrap items-center gap-2 text-sm">
+                      <span class="min-w-0 truncate" x-text="entry.file.name"></span>
+                      <select aria-label="Dosyanın yuvası" @change="assignUpload(entry, $event.target.value)"
+                              class="rounded border border-amber-300 bg-white px-2 py-1">
+                        <option value="">Yuva seçin</option>
+                        <template x-for="slot in slots.filter(slot => compatibleSlot(entry, slot.id))" :key="slot.id">
+                          <option :value="slot.id" x-text="slot.label"></option>
+                        </template>
+                      </select>
+                      <button type="button" @click="removeUnassigned(entry)" class="rounded px-2 py-1 text-slate-700 hover:bg-amber-100">Kaldır</button>
+                      <template x-for="(warning, index) in entry.warnings" :key="index">
+                        <p class="w-full text-xs text-amber-800" x-text="warning"></p>
+                      </template>
+                    </div>
+                  </template>
+                </div>
+              </section>
+            </fieldset>
+            <ul x-show="uploadWarnings.length" role="alert" class="mt-3 rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-800">
+              <template x-for="(warning, index) in uploadWarnings" :key="index">
+                <li><span class="font-medium" x-text="warning.name"></span> <span x-text="warning.message"></span></li>
+              </template>
+            </ul>
+
+            <div class="my-5 rounded-xl border border-slate-200 bg-white px-4 py-3 text-sm text-slate-600">
+              <h2 class="mb-1 font-semibold text-slate-800">Çekim ipuçları</h2>
+              <p>İyi ve eşit ışık kullanın. Nötr bir ifadeyle, gözlüksüz ve alnınız açıkken çekin. Yüzünüz kadrajın büyük kısmını kaplasın.</p>
+            </div>
+            <p x-show="uploadError" role="alert" class="mb-4 rounded-lg border border-red-200 bg-red-50 p-3 text-red-800"
+               x-text="uploadError"></p>
+            <div class="flex flex-wrap items-center gap-4">
+              <button type="submit" :disabled="!canGenerate"
+                      class="w-full rounded-lg bg-blue-700 px-6 py-3 font-semibold text-white enabled:hover:bg-blue-800 disabled:cursor-not-allowed disabled:bg-slate-300 disabled:text-slate-700 sm:w-auto">3D Model Oluştur</button>
+              <div x-show="clockStarted !== null || generating" class="flex items-center gap-2 text-sm font-medium text-slate-700">
+                <span x-show="checking || generating" aria-hidden="true" class="size-5 animate-spin rounded-full border-2 border-blue-200 border-t-blue-700"></span>
+                <span role="status" x-text="checking ? 'Dosyalar kontrol ediliyor' : generating ? progressLabel : 'Geçen süre'"></span>
+                <span class="tabular-nums" x-text="elapsed.toFixed(1) + ' sn'"></span>
+              </div>
+            </div>
+          </form>
+        </div>
+      </main>
+
+      <div x-show="screen === 'editor'" x-cloak class="flex min-h-0 flex-1 flex-col">
       <!-- Üst bar -->
-      <header class="flex items-center justify-between border-b border-gray-200 bg-white px-5 py-3">
-        <h1 class="text-lg font-semibold">3D Burun Simülasyonu</h1>
-        <div class="text-sm text-gray-500" x-text="status"></div>
+      <header class="border-b border-gray-200 bg-white px-4 py-3 sm:px-5">
+        <div class="flex flex-wrap items-center justify-between gap-3">
+          <div class="flex flex-wrap items-center gap-x-3 gap-y-1">
+            <h1 class="text-lg font-semibold">3D Burun Simülasyonu</h1>
+            <span x-show="modelTime !== null" class="rounded-full px-2.5 py-1 text-sm font-medium tabular-nums"
+                  :class="modelTime < 60 ? 'bg-green-100 text-green-800' : 'bg-orange-100 text-orange-800'"
+                  x-text="modelTime === null ? '' : 'Model ' + modelTime.toFixed(1) + ' sn’de hazır'"></span>
+            <div x-show="modelTime === null" class="text-sm text-gray-500" x-text="status"></div>
+          </div>
+          <div class="flex flex-wrap gap-2">
+            <button @click="newPhotos()" :disabled="generating || deleting" type="button"
+                    class="rounded-lg bg-gray-100 px-3 py-2 text-sm font-medium enabled:hover:bg-gray-200 disabled:opacity-50">Yeni fotoğraflar</button>
+            <button @click="deleteData()" :disabled="!modelId || generating || deleting" type="button"
+                    class="rounded-lg bg-red-50 px-3 py-2 text-sm font-medium text-red-700 enabled:hover:bg-red-100 disabled:opacity-50"
+                    x-text="deleting ? 'Siliniyor…' : 'Verileri sil'"></button>
+          </div>
+        </div>
+        <ul x-show="stageTimes.length" aria-label="Aşama süreleri" class="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-xs tabular-nums text-gray-600">
+          <template x-for="stage in stageTimes" :key="stage.stage">
+            <li><span x-text="stage.label"></span> <span x-text="stage.seconds.toFixed(1) + ' sn'"></span></li>
+          </template>
+        </ul>
+        <ul x-show="modelWarnings.length" aria-label="Model uyarıları" class="mt-2 text-sm text-amber-800">
+          <template x-for="(warning, index) in modelWarnings" :key="index"><li x-text="warning"></li></template>
+        </ul>
+        <p x-show="deleteNotice" role="status" class="mt-2 text-sm text-green-700" x-text="deleteNotice"></p>
+        <p x-show="deleteError" role="alert" class="mt-2 text-sm text-red-700" x-text="deleteError"></p>
       </header>
 
       <main class="flex min-h-0 flex-1 flex-col lg:flex-row">
@@ -84,6 +232,13 @@
                            :value="noseValues[tool.id] ?? 0" :aria-valuetext="formatNoseValue(tool)"
                            @focus="selectNoseTool(tool)" @pointerdown="selectNoseTool(tool)"
                            @input="updateNose(tool, $event.target.valueAsNumber)" @change="commitNose()" />
+                    <div x-show="selectedTool === tool.id && tool.ref_views?.length" class="mt-2 flex flex-wrap gap-1">
+                      <template x-for="view in tool.ref_views ?? []" :key="view">
+                        <button type="button" @click="setView(view)" :aria-pressed="currentView === view"
+                                class="rounded border border-blue-200 px-2 py-1 text-xs aria-pressed:bg-blue-100"
+                                x-text="views[view].label"></button>
+                      </template>
+                    </div>
                   </div>
                 </template>
               </div>
@@ -93,6 +248,27 @@
                       class="rounded-lg bg-gray-100 px-3 py-2 text-sm font-medium enabled:hover:bg-gray-200 disabled:opacity-40">Geri al</button>
               <button type="button" @click="resetNose()" :disabled="!hasNoseChanges"
                       class="rounded-lg bg-gray-100 px-3 py-2 text-sm font-medium enabled:hover:bg-gray-200 disabled:opacity-40">Sıfırla</button>
+            </div>
+            <button type="button" x-show="noseGroups.length && info.vertexCount" @click="verifyNose()"
+                    class="mt-2 w-full rounded-lg bg-gray-100 px-3 py-2 text-sm font-medium hover:bg-gray-200">Doğrulama</button>
+            <div x-show="verification.length" class="mt-2 overflow-x-auto">
+              <table class="w-full text-left text-xs tabular-nums">
+                <thead class="text-gray-600">
+                  <tr><th class="p-1" scope="col">Araç</th><th class="p-1" scope="col">Beklenen</th><th class="p-1" scope="col">Ölçülen</th><th class="p-1" scope="col">Hata</th><th class="p-1" scope="col">Glabella / üst dudak</th></tr>
+                </thead>
+                <tbody>
+                  <template x-for="row in verification" :key="row.tool_id">
+                    <tr class="border-t border-gray-200" :class="row.ok ? 'bg-green-50 text-green-800' : 'bg-amber-50 text-amber-900'">
+                      <th class="p-1 font-medium" scope="row" x-text="row.name"></th>
+                      <td class="whitespace-nowrap p-1" x-text="row.beklenen.toFixed(2) + ' ' + row.unit"></td>
+                      <td class="whitespace-nowrap p-1" x-text="Number.isFinite(row.ölçülen) ? row.ölçülen.toFixed(2) + ' ' + row.unit : 'Ölçülemedi'"></td>
+                      <td class="whitespace-nowrap p-1" x-text="Number.isFinite(row.hata) ? row.hata.toFixed(3) + ' ' + row.unit : '—'"></td>
+                      <td class="whitespace-nowrap p-1"
+                          x-text="Object.values(row.protection_mm).every(Number.isFinite) ? Object.values(row.protection_mm).map(mm => mm.toFixed(3)).join(' / ') + ' mm' : 'Ölçülemedi'"></td>
+                    </tr>
+                  </template>
+                </tbody>
+              </table>
             </div>
           </section>
 
@@ -113,6 +289,7 @@
           </label>
         </aside>
       </main>
+      </div>
     </div>
     <script type="module" src="/src/main.js"></script>
   </body>

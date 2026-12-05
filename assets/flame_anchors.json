@@ -1,0 +1,188 @@
+{
+ "version": 1,
+ "note": "FLAME 2023 Open v_template üzerinde orta hat profili ve yatay kesitlerden sezgisel olarak seçildi. Köşe seçiciyle görsel olarak doğrulanmalı. endocanthion_r/l henüz seçilmedi. +X = kişinin solu (_l), -X = kişinin sağı (_r).",
+ "anchors": {
+  "glabella": {
+   "vertex": 3540,
+   "template_m": [
+    0.00042,
+    0.04866,
+    0.04947
+   ],
+   "offset_from_tip_mm": [
+    -0.2,
+    58.8,
+    -25.6
+   ]
+  },
+  "nasion": {
+   "vertex": 3572,
+   "template_m": [
+    0.00063,
+    0.03426,
+    0.05025
+   ],
+   "offset_from_tip_mm": [
+    0.0,
+    44.4,
+    -24.8
+   ]
+  },
+  "rhinion": {
+   "vertex": 3561,
+   "template_m": [
+    0.00063,
+    0.01302,
+    0.06029
+   ],
+   "offset_from_tip_mm": [
+    0.0,
+    23.2,
+    -14.8
+   ]
+  },
+  "supratip": {
+   "vertex": 3508,
+   "template_m": [
+    0.00059,
+    -0.0024,
+    0.07243
+   ],
+   "offset_from_tip_mm": [
+    -0.0,
+    7.8,
+    -2.7
+   ]
+  },
+  "pronasale": {
+   "vertex": 3564,
+   "template_m": [
+    0.00062,
+    -0.01018,
+    0.07509
+   ],
+   "offset_from_tip_mm": [
+    0.0,
+    0.0,
+    0.0
+   ]
+  },
+  "columella": {
+   "vertex": 3571,
+   "template_m": [
+    0.00032,
+    -0.01789,
+    0.07013
+   ],
+   "offset_from_tip_mm": [
+    -0.3,
+    -7.7,
+    -5.0
+   ]
+  },
+  "subnasale": {
+   "vertex": 3551,
+   "template_m": [
+    7e-05,
+    -0.0224,
+    0.06001
+   ],
+   "offset_from_tip_mm": [
+    -0.6,
+    -12.2,
+    -15.1
+   ]
+  },
+  "labrale_superius": {
+   "vertex": 3543,
+   "template_m": [
+    0.00027,
+    -0.03916,
+    0.0603
+   ],
+   "offset_from_tip_mm": [
+    -0.4,
+    -29.0,
+    -14.8
+   ]
+  },
+  "dorsum_r": {
+   "vertex": 2802,
+   "template_m": [
+    -0.00334,
+    0.00829,
+    0.06186
+   ],
+   "offset_from_tip_mm": [
+    -4.0,
+    18.5,
+    -13.2
+   ]
+  },
+  "dorsum_l": {
+   "vertex": 1685,
+   "template_m": [
+    0.00431,
+    0.00848,
+    0.06221
+   ],
+   "offset_from_tip_mm": [
+    3.7,
+    18.7,
+    -12.9
+   ]
+  },
+  "alar_crest_r": {
+   "vertex": 2763,
+   "template_m": [
+    -0.01503,
+    -0.01265,
+    0.05921
+   ],
+   "offset_from_tip_mm": [
+    -15.7,
+    -2.5,
+    -15.9
+   ]
+  },
+  "alar_crest_l": {
+   "vertex": 1646,
+   "template_m": [
+    0.01526,
+    -0.01268,
+    0.05952
+   ],
+   "offset_from_tip_mm": [
+    14.6,
+    -2.5,
+    -15.6
+   ]
+  },
+  "alar_base_r": {
+   "vertex": 2747,
+   "template_m": [
+    -0.01753,
+    -0.0163,
+    0.04991
+   ],
+   "offset_from_tip_mm": [
+    -18.2,
+    -6.1,
+    -25.2
+   ]
+  },
+  "alar_base_l": {
+   "vertex": 1611,
+   "template_m": [
+    0.0173,
+    -0.01638,
+    0.05017
+   ],
+   "offset_from_tip_mm": [
+    16.7,
+    -6.2,
+    -24.9
+   ]
+  }
+ }
+}

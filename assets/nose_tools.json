@@ -1,12 +1,30 @@
 {
-  "version": 1,
+  "version": 2,
   "nose_tip_vertex": null,
+  "fallback_anchors": {
+    "glabella": [0, 43, -27],
+    "nasion": [0, 33, -19],
+    "rhinion": [0, 20, -15],
+    "supratip": [0, 8, -3],
+    "pronasale": [0, 0, 0],
+    "columella": [0, -7, -5],
+    "subnasale": [0, -12, -20],
+    "labrale_superius": [0, -23, -30],
+    "alar_crest_r": [-8, 0, -4],
+    "alar_crest_l": [8, 0, -4],
+    "alar_base_r": [-16, -8, -14],
+    "alar_base_l": [16, -8, -14],
+    "dorsum_r": [-7, 18, -21],
+    "dorsum_l": [7, 18, -21],
+    "endocanthion_r": [-16, 30, -29],
+    "endocanthion_l": [16, 30, -29]
+  },
   "tools": [
-    {"id":"dorsal_hump","name":"Burun sırtı kemeri","level":"temel","unit":"mm","min":-4,"max":2,"step":0.1,"ref_view":"right90","type":"translate","direction":[0,0,1],"region":{"anchors":[[0,20,-8]],"radius_mm":12}},
-    {"id":"tip_projection","name":"Burun ucu çıkıklığı","level":"temel","unit":"mm","min":-4,"max":4,"step":0.1,"ref_view":"right90","type":"translate","direction":[0,0,1],"region":{"anchors":[[0,0,0]],"radius_mm":11}},
-    {"id":"tip_rotation","name":"Burun ucu kalkıklığı","level":"temel","unit":"°","min":-15,"max":15,"step":0.5,"ref_view":"right90","type":"rotate","pivot":[0,-12,-14],"region":{"anchors":[[0,-2,-2]],"radius_mm":12}},
-    {"id":"tip_width","name":"Burun ucu genişliği","level":"temel","unit":"mm","min":-3,"max":1,"step":0.1,"ref_view":"front","type":"symmetric_x","region":{"anchors":[[8,0,-4],[-8,0,-4]],"radius_mm":8}},
-    {"id":"alar_base_width","name":"Kanat tabanı genişliği","level":"temel","unit":"mm","min":-4,"max":2,"step":0.1,"ref_view":"bottom","type":"symmetric_x","region":{"anchors":[[16,-8,-14],[-16,-8,-14]],"radius_mm":9}},
-    {"id":"dorsal_width","name":"Burun sırtı genişliği","level":"temel","unit":"mm","min":-2,"max":2,"step":0.1,"ref_view":"front","type":"symmetric_x","region":{"anchors":[[7,18,-10],[-7,18,-10]],"radius_mm":10}}
+    {"id":"dorsal_hump","name":"Burun sırtı kemeri","level":"temel","unit":"mm","min":-4,"max":2,"step":0.1,"ref_view":"right90","type":"translate","direction":[0,0,1],"region":{"anchors":["rhinion"],"along":["nasion","supratip"],"axial_radius_mm":25,"offset_mm":[0,0,0],"core_mm":3,"radius_mm":8}},
+    {"id":"tip_projection","name":"Burun ucu çıkıklığı","level":"temel","unit":"mm","min":-4,"max":4,"step":0.1,"ref_view":"right90","ref_views":["right90","bottom"],"type":"translate","direction":[0,0,1],"region":{"anchors":["pronasale"],"offset_mm":[0,0,0],"core_mm":3,"radius_mm":10}},
+    {"id":"tip_rotation","name":"Burun ucu kalkıklığı","level":"temel","unit":"°","min":-15,"max":15,"step":0.5,"ref_view":"right90","type":"rotate","pivot":"subnasale","region":{"anchors":["pronasale","columella"],"offset_mm":[0,0,0],"core_mm":4,"radius_mm":12}},
+    {"id":"tip_width","name":"Burun ucu genişliği","level":"temel","unit":"mm","min":-3,"max":1,"step":0.1,"ref_view":"front","ref_views":["front","bottom"],"type":"symmetric_x","region":{"anchors":["alar_crest_r","alar_crest_l"],"center_on":"pronasale","width_mm":16,"offset_mm":[0,0,0],"core_mm":4,"radius_mm":9}},
+    {"id":"alar_base_width","name":"Kanat tabanı genişliği","level":"temel","unit":"mm","min":-4,"max":2,"step":0.1,"ref_view":"bottom","ref_views":["front","bottom"],"type":"symmetric_x","region":{"anchors":["alar_base_r","alar_base_l"],"offset_mm":[0,0,0],"core_mm":4,"radius_mm":9}},
+    {"id":"dorsal_width","name":"Burun sırtı genişliği","level":"temel","unit":"mm","min":-2,"max":2,"step":0.1,"ref_view":"front","type":"symmetric_x","region":{"anchors":["dorsum_r","dorsum_l"],"offset_mm":[0,0,0],"core_mm":4,"radius_mm":8}}
   ]
 }
