@@ -6,11 +6,17 @@ import { NoseDeformer } from './engine/noseTools.js'
 import { VertexPicker } from './engine/vertexPicker.js'
 import { downloadFile, downloadJson, exportGlb, exportObj, exportTexture, makeChangesDocument } from './modelExport.js'
 import { renderPickerLabels } from './pickerLabels.js'
+import { MEASUREMENTS, ModelMeasurements } from './engine/measurements.js'
+import { MeasurementGuides } from './engine/measurementGuides.js'
+import { formatMeasurement } from './measurementFormat.js'
+import { renderMeasurementLabels } from './measurementLabels.js'
 import { check, reconstruct, purge, outputPath } from './api.js'
 import { MOCK_API } from './config.js'
 
 let viewer
 let picker
+let modelMeasurements
+let measurementGuides
 let pickPointer
 let curtainDrag
 let staticVertexMap = null
@@ -120,8 +126,13 @@ Alpine.data('app', () => ({
   layouts,
   layout: 'split',
   differenceMapOn: false,
+  measurementsVisible: false,
+  measurementRows: MEASUREMENTS,
+  measurementValues: { before: {}, after: {} },
+  formatMeasurement,
   curtainPosition: 0.5,
   framing: 'face',
+  autoCamera: true,
   currentView: 'front',
   status: 'Hazırlanıyor…',
   info: { name: '-', vertexCount: 0, hasUV: false, hasTexture: false, sizeMm: 0 },
@@ -162,9 +173,21 @@ Alpine.data('app', () => ({
     if (viewer) return
     viewer = new Viewer(document.getElementById('viewer'))
     window.viewer = viewer // tarayıcı konsolundan test için
+    let drawPickerLabels = () => {}
     if (this.debugPicker) {
       picker = new VertexPicker(viewer)
-      viewer.onRender = renderPickerLabels(viewer, picker, document.getElementById('picker-labels'))
+      drawPickerLabels = renderPickerLabels(viewer, picker, document.getElementById('picker-labels'))
+    }
+    measurementGuides = new MeasurementGuides(viewer.scene)
+    const drawMeasurementLabels = renderMeasurementLabels(viewer, measurementGuides, document.getElementById('measurement-labels'), this)
+    const onComparisonPass = viewer.onComparisonPass
+    viewer.onComparisonPass = pass => {
+      onComparisonPass(pass)
+      measurementGuides.show(pass, viewer.camera, this.measurementsVisible)
+    }
+    viewer.onRender = () => {
+      drawPickerLabels()
+      drawMeasurementLabels()
     }
     viewer.onChange = () => {
       this.info = viewer.info()
@@ -399,7 +422,11 @@ Alpine.data('app', () => ({
     viewer.noseDeformer = this.noseConfig && head
       ? new NoseDeformer(head, Alpine.raw(this.noseConfig), map, noseMask, modelAnchors, flameAnchors)
       : null
-    this.setFraming('face', this.currentView, false)
+    modelMeasurements = viewer.noseDeformer && viewer.beforeHeadMesh
+      ? new ModelMeasurements(viewer.beforeHeadMesh, head, viewer.noseDeformer)
+      : null
+    this.refreshMeasurements()
+    this.setFraming(this.framing, this.currentView, false)
     if (picker) {
       picker.setModel(viewer.noseDeformer, flameAnchors)
       this.pickedVertex = null
@@ -413,9 +440,11 @@ Alpine.data('app', () => ({
   },
 
   selectNoseTool(tool) {
-    const view = tool.ref_view ?? tool.ref_views?.[0] ?? this.currentView
+    if (this.selectedTool === tool.id) return
     this.selectedTool = tool.id
-    this.setFraming('nose', view)
+    if (!this.autoCamera) return
+    const view = tool.ref_view ?? tool.ref_views?.[0]
+    if (view) this.setFraming(this.framing, view)
   },
 
   formatNoseValue(tool) {
@@ -426,8 +455,10 @@ Alpine.data('app', () => ({
   },
 
   updateNose(tool, value) {
+    this.selectNoseTool(tool)
     this.noseValues[tool.id] = value
     viewer.noseDeformer?.apply(Alpine.raw(this.noseValues))
+    this.refreshMeasurements()
   },
 
   commitNose() {
@@ -452,12 +483,14 @@ Alpine.data('app', () => ({
     this.historyIndex = index
     this.noseValues = { ...this.noseHistory[index] }
     viewer.noseDeformer?.apply(Alpine.raw(this.noseValues))
+    this.refreshMeasurements()
   },
 
   resetNose() {
     if (!this.hasNoseChanges) return
     this.noseValues = {}
     viewer.noseDeformer?.reset()
+    this.refreshMeasurements()
     this.commitNose()
   },
 
@@ -478,6 +511,11 @@ Alpine.data('app', () => ({
 
   setFraming(level, view = this.currentView, animate = true) {
     this.framing = level
+    viewer.setFraming(this.framingTarget(level), level === 'nose' ? 0.035 : 0.075, view, animate)
+    this.currentView = viewer.currentView
+  },
+
+  framingTarget(level) {
     const deformer = viewer.noseDeformer
     const anchors = deformer?.anchors
     const tip = anchors?.pronasale ?? deformer?.noseTip
@@ -496,8 +534,24 @@ Alpine.data('app', () => ({
       }
       viewer.headMesh.localToWorld(target)
     }
-    viewer.setFraming(target, level === 'nose' ? 0.035 : 0.075, view, animate)
-    this.currentView = viewer.currentView
+    return target
+  },
+
+  refreshMeasurements() {
+    const snapshot = modelMeasurements?.read()
+    this.measurementValues = { before: snapshot?.before.values ?? {}, after: snapshot?.after.values ?? {} }
+    if (this.measurementsVisible) measurementGuides.update(snapshot)
+  },
+
+  toggleMeasurements() {
+    this.measurementsVisible = !this.measurementsVisible
+    if (this.measurementsVisible) this.refreshMeasurements()
+  },
+
+  measurementDifference(id) {
+    const before = this.measurementValues.before[id]
+    const after = this.measurementValues.after[id]
+    return Number.isFinite(before) && Number.isFinite(after) ? after - before : null
   },
 
   setLayout(layout) {
@@ -579,7 +633,19 @@ Alpine.data('app', () => ({
     this.exportError = ''
     try {
       if (format === 'changes') {
-        downloadJson(`${filename}-degisiklikler.json`, makeChangesDocument(id, viewer.noseDeformer?.getChanges() ?? {}))
+        this.refreshMeasurements()
+        downloadJson(`${filename}-degisiklikler.json`, makeChangesDocument(id,
+          viewer.noseDeformer?.getChanges() ?? {}, new Date(), Alpine.raw(this.measurementValues)))
+      } else if (format === 'sheet-png' || format === 'sheet-pdf') {
+        const { createPafta, encodePafta } = await import('./pafta.js')
+        this.refreshMeasurements()
+        const extension = format === 'sheet-pdf' ? 'pdf' : 'png'
+        const sheet = createPafta({
+          id, before: viewer.beforeModel, after: viewer.model, target: this.framingTarget('face'),
+          changes: viewer.noseDeformer?.getChanges() ?? {}, measurements: Alpine.raw(this.measurementValues),
+        })
+        const file = await encodePafta(sheet, extension)
+        downloadFile(`${filename}-pafta.${extension}`, file, file.type)
       } else if (format === 'obj') {
         const obj = await exportObj(viewer.model)
         const png = await exportTexture(viewer.headMesh)

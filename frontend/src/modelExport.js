@@ -3,7 +3,7 @@ import { clone } from 'three/addons/utils/SkeletonUtils.js'
 const APP_VERSION = 'v1.0'
 const TURKEY_OFFSET_MS = 3 * 60 * 60 * 1000
 
-export function makeChangesDocument(modelId, changes, date = new Date()) {
+export function makeChangesDocument(modelId, changes, date = new Date(), measurements = { before: {}, after: {} }) {
   return {
     model_id: modelId,
     app_version: APP_VERSION,
@@ -11,7 +11,7 @@ export function makeChangesDocument(modelId, changes, date = new Date()) {
     changes: Object.entries(changes).map(([tool, { name, value, unit }]) => ({
       tool, label: name, value, unit: unit === '°' ? 'deg' : unit,
     })),
-    measurements: { before: {}, after: {} },
+    measurements,
     created_at: new Date(date.getTime() + TURKEY_OFFSET_MS).toISOString().replace('Z', '+03:00'),
   }
 }

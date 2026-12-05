@@ -154,6 +154,10 @@
                         class="rounded px-2 py-2 text-left text-sm hover:bg-slate-100 disabled:opacity-50">Düzenlenmiş OBJ</button>
                 <button type="button" :disabled="exporting || generating" @click="exportModel('changes')"
                         class="rounded px-2 py-2 text-left text-sm hover:bg-slate-100 disabled:opacity-50">Değişiklik JSON’u</button>
+                <button type="button" :disabled="exporting || generating" @click="exportModel('sheet-png')"
+                        class="rounded px-2 py-2 text-left text-sm hover:bg-slate-100 disabled:opacity-50">Pafta indir (PNG)</button>
+                <button type="button" :disabled="exporting || generating" @click="exportModel('sheet-pdf')"
+                        class="rounded px-2 py-2 text-left text-sm hover:bg-slate-100 disabled:opacity-50">Pafta indir (PDF)</button>
                 <p x-show="exporting" role="status" class="px-2 text-xs text-slate-600">Dosya hazırlanıyor…</p>
               </div>
             </details>
@@ -188,6 +192,8 @@
                  @drop.prevent="onDrop($event)">
           <div id="viewer" class="absolute inset-0"></div>
           <div id="picker-labels" x-show="debugPicker" class="pointer-events-none absolute inset-0 overflow-hidden" aria-hidden="true"></div>
+          <div id="measurement-labels" x-show="measurementsVisible" x-cloak
+               class="pointer-events-none absolute inset-0 overflow-hidden" aria-hidden="true"></div>
           <div x-show="differenceMapOn" x-cloak class="pointer-events-none absolute bottom-4 right-4 z-10 w-36 rounded-lg bg-white/95 px-3 py-2 text-xs text-slate-700 shadow-sm"
                role="img" aria-label="Normal yönündeki fark. Mavi eksi dört milimetre, beyaz sıfır, kırmızı artı dört milimetre.">
             <div class="h-2 rounded-full bg-linear-to-r from-[#2563eb] via-white to-[#dc2626] ring-1 ring-slate-200"></div>
@@ -244,12 +250,36 @@
           </div>
           <button type="button" @click="toggleDifferenceMap()" :aria-pressed="differenceMapOn" :disabled="!info.vertexCount"
                   class="mb-3 w-full rounded-lg border border-gray-200 px-2 py-2 text-sm font-medium hover:bg-gray-100 aria-pressed:border-blue-300 aria-pressed:bg-blue-50 disabled:opacity-50">Fark haritası</button>
+          <button type="button" @click="toggleMeasurements()" :aria-pressed="measurementsVisible"
+                  :disabled="!Object.keys(measurementValues.before).length" aria-controls="measurement-table"
+                  class="mb-3 w-full rounded-lg border border-gray-200 px-2 py-2 text-sm font-medium hover:bg-gray-100 aria-pressed:border-blue-300 aria-pressed:bg-blue-50 disabled:opacity-50">Ölçümler</button>
+          <div id="measurement-table" x-show="measurementsVisible" x-cloak class="mb-4 overflow-x-auto">
+            <table class="w-full text-left text-xs tabular-nums">
+              <thead class="bg-gray-50 text-gray-600">
+                <tr><th class="p-1.5" scope="col">Ölçüm</th><th class="p-1.5" scope="col">Öncesi</th><th class="p-1.5" scope="col">Sonrası</th><th class="p-1.5" scope="col">Fark</th></tr>
+              </thead>
+              <tbody>
+                <template x-for="row in measurementRows" :key="row.id">
+                  <tr class="border-b border-gray-100">
+                    <th class="p-1.5 font-medium" scope="row" x-text="row.label"></th>
+                    <td class="whitespace-nowrap p-1.5" x-text="formatMeasurement(measurementValues.before[row.id], row.unit)"></td>
+                    <td class="whitespace-nowrap p-1.5" x-text="formatMeasurement(measurementValues.after[row.id], row.unit)"></td>
+                    <td class="whitespace-nowrap p-1.5 font-medium text-sky-800" x-text="formatMeasurement(measurementDifference(row.id), row.unit, true)"></td>
+                  </tr>
+                </template>
+              </tbody>
+            </table>
+          </div>
           <div class="mb-6 grid grid-cols-2 gap-2" role="group" aria-label="Kadraj">
             <button type="button" @click="setFraming('face')" :aria-pressed="framing === 'face'"
                     class="rounded-lg border border-gray-200 px-2 py-1.5 text-sm font-medium hover:bg-gray-100 aria-pressed:border-blue-300 aria-pressed:bg-blue-50">Yüz</button>
             <button type="button" @click="setFraming('nose')" :aria-pressed="framing === 'nose'"
                     class="rounded-lg border border-gray-200 px-2 py-1.5 text-sm font-medium hover:bg-gray-100 aria-pressed:border-blue-300 aria-pressed:bg-blue-50">Burun</button>
           </div>
+          <label class="mb-6 flex cursor-pointer items-center justify-between gap-3 rounded-lg border border-gray-200 px-3 py-2 text-sm font-medium">
+            <span>Otomatik kamera</span>
+            <input type="checkbox" role="switch" x-model="autoCamera" class="size-5 accent-blue-600" />
+          </label>
 
           <section x-show="debugPicker" x-cloak class="mb-6 rounded-lg border border-amber-300 bg-amber-50 p-3" aria-labelledby="picker-heading">
             <h2 id="picker-heading" class="font-semibold">Köşe seçici</h2>

@@ -30,6 +30,35 @@ const LAYOUTS = {
   single: { columns: 1 },
 }
 
+export function fitDistance(camera, radius) {
+  const vertical = THREE.MathUtils.degToRad(camera.fov / 2)
+  const horizontal = Math.atan(Math.tan(vertical) * camera.aspect)
+  return radius * 1.05 / Math.sin(Math.min(vertical, horizontal))
+}
+
+export function standardViewPosition(name, camera, target, radius) {
+  const { az, el } = VIEWS[name]
+  const azimuth = THREE.MathUtils.degToRad(az) * RIGHT_SIDE_SIGN
+  const elevation = THREE.MathUtils.degToRad(el)
+  return new THREE.Vector3(
+    Math.sin(azimuth) * Math.cos(elevation),
+    Math.sin(elevation),
+    Math.cos(azimuth) * Math.cos(elevation),
+  ).multiplyScalar(fitDistance(camera, radius)).add(target)
+}
+
+export function addStudioLights(scene, camera) {
+  scene.add(new THREE.HemisphereLight(0xffffff, 0xd8d0c8, 1.6))
+  const key = new THREE.DirectionalLight(0xffffff, 1.2)
+  key.position.set(0.6, 0.8, 1.2)
+  const fillL = new THREE.DirectionalLight(0xffffff, 0.6)
+  fillL.position.set(-1.0, 0.3, 0.8)
+  const fillB = new THREE.DirectionalLight(0xffffff, 0.4)
+  fillB.position.set(0, -0.8, 1.0)
+  camera.add(key, fillL, fillB)
+  scene.add(camera)
+}
+
 export class Viewer {
   constructor(container) {
     this.container = container
@@ -65,27 +94,13 @@ export class Viewer {
     this.controls.dampingFactor = 0.1
     this.controls.addEventListener('start', () => { this._tween = null })
 
-    this._setupLights()
+    addStudioLights(this.scene, this.camera)
     this._tween = null
     this._clock = new THREE.Clock()
 
     new ResizeObserver(() => this._resize()).observe(container)
     this._resize()
     this.renderer.setAnimationLoop(() => this._tick())
-  }
-
-  _setupLights() {
-    // Yumuşak stüdyo ışığı: sert gölge yok, ten doğal görünsün
-    this.scene.add(new THREE.HemisphereLight(0xffffff, 0xd8d0c8, 1.6))
-    const key = new THREE.DirectionalLight(0xffffff, 1.2)
-    key.position.set(0.6, 0.8, 1.2)
-    const fillL = new THREE.DirectionalLight(0xffffff, 0.6)
-    fillL.position.set(-1.0, 0.3, 0.8)
-    const fillB = new THREE.DirectionalLight(0xffffff, 0.4)
-    fillB.position.set(0, -0.8, 1.0)
-    // Işıklar kameraya bağlı: model hangi açıdan bakılırsa bakılsın eşit aydınlanır
-    this.camera.add(key, fillL, fillB)
-    this.scene.add(this.camera)
   }
 
   _resize() {
@@ -300,9 +315,7 @@ export class Viewer {
   }
 
   _fitDistance() {
-    const verticalHalfFov = THREE.MathUtils.degToRad(this.camera.fov / 2)
-    const horizontalHalfFov = Math.atan(Math.tan(verticalHalfFov) * this.camera.aspect)
-    return this.frameRadius * 1.05 / Math.sin(Math.min(verticalHalfFov, horizontalHalfFov))
+    return fitDistance(this.camera, this.frameRadius)
   }
 
   _updateCameraLimits() {
@@ -314,16 +327,7 @@ export class Viewer {
   }
 
   viewPosition(name) {
-    const v = VIEWS[name]
-    const az = THREE.MathUtils.degToRad(v.az) * RIGHT_SIDE_SIGN
-    const el = THREE.MathUtils.degToRad(v.el)
-    // Kafayı ekrana sığdıracak uzaklık
-    const dist = this._fitDistance()
-    return new THREE.Vector3(
-      Math.sin(az) * Math.cos(el),
-      Math.sin(el),
-      Math.cos(az) * Math.cos(el),
-    ).multiplyScalar(dist).add(this.frameTarget)
+    return standardViewPosition(name, this.camera, this.frameTarget, this.frameRadius)
   }
 
   setView(name, animate = true) {

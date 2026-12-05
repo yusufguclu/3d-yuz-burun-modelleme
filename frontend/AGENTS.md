@@ -27,8 +27,10 @@ Telefonla çekilmiş ön ve ±45° fotoğraflardan kişiye özgü, dokulu FLAME 
 - `src/config.js` — `MOCK_API`.
 - `src/engine/scene.js` — `Viewer`: sahne, ışık, kamera, `loadGLB`, `loadPlaceholder`, `setView(name)`, `setLayout('split'|'curtain'|'single')`, `setCurtainPosition(fraction)`, `comparisonPasses()`, `setFraming(target, radius, view?, animate?)`, `setDifferenceMap(enabled)`, `renderNextFrame()`, `info()`. `model` = sonrası, `beforeModel` = öncesi (asla deforme edilmez); `headMesh` ve `beforeHeadMesh` ana mesh'ler.
 - `src/engine/differenceMap.js` — sonraki yüzey için orijinal normale izdüşürülen işaretli fark, ±4 mm.
+- `src/engine/measurements.js` — `ModelMeasurements.read()`, en yakın çapa köşelerinden öncesi/sonrası ölçümleri. `src/engine/measurementGuides.js` çizgileri, `src/measurementLabels.js` panel başına etiketleri çizer.
 - `src/engine/vertexPicker.js` — `VertexPicker`, karşılaştırma düzenine göre kafa mesh'inde köşe seçimi ve çapa ataması. `Viewer.onComparisonPass(pass)` ile çapa işaretleri yalnız Öncesi görünümünde çizilir. `src/pickerLabels.js` bunların HTML etiketlerini çizer.
 - `src/modelExport.js` — GLB, OBJ, PNG ve değişiklik JSON'u dışa aktarma.
+- `src/pafta.js` — bağımsız sahnede altı görünüm çifti, A4 yatay PNG/PDF pafta.
 - `src/engine/noseTools.js` — `NoseDeformer(mesh, toolsConfig, vertexMap?, noseMask?, modelAnchors?, flameAnchors?)`: `apply(values)` (her seferinde orijinalden hesaplar), `reset()`, `getChanges()`, `verify()` (ölçüm ve korunan noktaların yanında `max_dönüş`, `ters_dönen`).
 - `vite.config.js` — `publicDir: '../assets'`; `/api` ve `/outputs` → `VITE_API_TARGET` (varsayılan `http://127.0.0.1:8000`). `server.host` yalnız `VITE_HOST=1` ise açık.
 - `../assets/` (ortak, repo kökünde):
@@ -58,13 +60,16 @@ Korunan noktalar: glabella ve labrale_superius hiçbir araçta 0.1 mm'den fazla 
 ## Kronometre (F18, hız bonusu)
 İlk dosya bırakıldığında başlar, model ekranda ilk kez çizildikten sonra (`renderNextFrame`) durur. Editörde kalıcı rozet.
 
+## Kamera (F7)
+Otomatik kamera varsayılan olarak açık ve yalnız araç değişiminde referans görünümüne döner. Aynı araçta elle ayarlanan açı ve Yüz/Burun seçimi korunur. Referans düğmeleri otomatik kamera kapalıyken de çalışır.
+
 ## Değişiklik JSON'u (F12)
 ```json
 {"model_id":"yuz-1","app_version":"v1.0","units":{"length":"mm","angle":"deg"},
  "changes":[{"tool":"dorsal_hump","label":"Burun sırtı kemeri","value":-2.0,"unit":"mm"}],
  "measurements":{"before":{},"after":{}},"created_at":"2026-12-06T12:34:00+03:00"}
 ```
-Birim "°" ise JSON'da "deg". "Model" dosyası her zaman düzenlenmemiş orijinaldir; düzenlenmiş GLB ayrı.
+Birim "°" ise JSON'da "deg". `measurements.before` ve `measurements.after` ölçülebilen yedi değeri içerir. "Model" dosyası her zaman düzenlenmemiş orijinaldir; düzenlenmiş GLB ayrı.
 
 ## 12 araç (id · ad · birim/aralık · referans görünüm · seviye)
 - dorsal_hump · Burun sırtı kemeri · mm −4/+2 · profil · temel
@@ -81,6 +86,6 @@ Birim "°" ise JSON'da "deg". "Model" dosyası her zaman düzenlenmemiş orijina
 - supratip · Uç üstü çukurluğu · mm ±2 · profil, çapraz · ek (pozitif değer −Z)
 
 ## Durum (güncel tut)
-Bitti: sahne, 6 görünüm (1–6 kısayol), GLB yükleme + sürükle-bırak, yan yana/perde/tek karşılaştırma, yüz ve burun kadrajı, deformasyon motoru, 12 araç, çoklu referans görünüm, geri al/ileri al/sıfırla, verify(), fark haritası (F16), dışa aktarma, köşe seçici, yükleme ekranı + /api/check yerleşimi + kronometre + mock, purge.
-Sırada: ölçüm çizgileri (F15), pafta PNG/PDF (F17), fotoğrafla örtüşme görünümü, mobil (F19).
+Bitti: sahne, 6 görünüm (1–6 kısayol), GLB yükleme + sürükle-bırak, yan yana/perde/tek karşılaştırma, yüz ve burun kadrajı, deformasyon motoru, 12 araç, çoklu referans görünüm, geri al/ileri al/sıfırla, verify(), ölçüm çizgileri (F15), fark haritası (F16), pafta PNG/PDF (F17), dışa aktarma, köşe seçici, yükleme ekranı + /api/check yerleşimi + kronometre + mock, purge.
+Sırada: fotoğrafla örtüşme görünümü, mobil (F19).
 Kapılar: G1 19:30 uçtan uca · G2 01:00 F1–F12 tamam · G3 06:00 özellik dondurma.
