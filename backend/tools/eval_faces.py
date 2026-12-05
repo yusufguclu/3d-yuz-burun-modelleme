@@ -25,6 +25,9 @@ Yöntem (docs/A-geometri.md "Adil karşılaştırma"):
 NOT: refine_nose raporundaki profile_mm_before/after ayarlar arasında karşılaştırılamaz (kullanılan
 görünümlere göre değişir); burada puan olarak kullanılmaz, yalnız bilgi.
 
+Tarama kipi: klasörde tarama/scan.obj + tarama/lmk.pp varsa (NoW doğrulama biçimi) profil hakemi yerine
+gerçek 3B taramayla karşılaştırılır (eval_tarama.py; Tablo 2T).
+
 Kullanım (repo kökünden; veri ekibin makinesinde kalır):
   backend/.venv/Scripts/python.exe backend/tools/eval_faces.py data/kisi1 data/kisi2
   ... --kamera-siniri        MAX_CAM_MM 2,0 ve 3,0 ayarlarını da ekle
@@ -626,8 +629,17 @@ def print_tables(results: list[dict], full: list[dict]) -> None:
                       f"{_f(s.get('uygulandi'), 5)} {_f(s.get('modlar'), 5)} {_f(s.get('serbest'), 5)} {pr:>5} "
                       f"{_f(s.get('kenar_gorunum'), 5)} {_f(s.get('refine_ms'), 7)}  {why}")
 
+    import eval_tarama
+
+    eval_tarama.print_table(results)
+
     print("\n=== Tablo 3: süre ===")
     for r in results:
+        T = r.get("tarama") or {}
+        if T.get("satirlar"):
+            ms = [s.get("refine_ms") for s in T["satirlar"] if s.get("refine_ms") is not None]
+            print(f"  [{r['kisi']}] tarama: oturtma {_f(T.get('fit_ms'), 0)} ms, hizalama {_f(T.get('hiza_ms'), 0)} ms, "
+                  f"refine_nose ayar başına {', '.join(f'{m:.0f}' for m in ms)} ms")
         for k in r["katlar"]:
             ms = [s.get("refine_ms") for s in k["satirlar"] if s.get("refine_ms") is not None]
             print(f"  [{r['kisi']}] {k['kat']}: oturtma {_f(k.get('fit_ms'), 0)} ms, hakem kamerası "
@@ -660,6 +672,11 @@ def write_outputs(results: list[dict], full: list[dict], extra: dict | None = No
     wcsv("tablo1.csv", table1_rows(results), ["kisi", "dosya", "tur", "yuva", "yaw", "pitch", "yuz", "roller",
                                               "profil", "kenar_nokta", "hata"])
     wcsv("tablo2.csv", table2_rows(results), T2_COLS + ["kemer_foto", "kahin", "kamera_mm", "alpha_norm", "max_disp_mm"])
+    import eval_tarama
+
+    tt = eval_tarama.table_rows(results)
+    if tt:
+        wcsv("tablo2t.csv", tt, eval_tarama.TT_COLS + ["burun_nokta", "sirt_ort", "kahin", "alpha_norm", "max_disp_mm"])
     t3 = [{"kisi": f["kisi"], "dosya": f.get("dosya"), "total_ms": f.get("total_ms"), "duvar_ms": f.get("duvar_ms"),
            "engel": f.get("engel"), **{f"ms_{k}": v for k, v in (f.get("stage_times_ms") or {}).items()}} for f in full]
     if t3:
@@ -684,7 +701,13 @@ def main():
             name = folder.name
             print(f"[{name}] hazırlanıyor…", flush=True)
             views = prepare_views(folder_views(folder))
-            results.append(evaluate_person(name, views, settings, tmp, debug=args.debug))
+            scan_dir = folder / "tarama"
+            if (scan_dir / "scan.obj").exists() and (scan_dir / "lmk.pp").exists():
+                import eval_tarama  # gerçek tarama: profil hakemine gerek yok
+
+                results.append(eval_tarama.evaluate_scan(name, views, scan_dir, settings, tmp))
+            else:
+                results.append(evaluate_person(name, views, settings, tmp, debug=args.debug))
             for v in views:
                 v.image = None
             if args.tam:
