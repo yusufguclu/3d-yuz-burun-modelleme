@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import numpy as np
 
-from . import config, landmarks
+from . import config, landmarks, pose
 from .io import iter_video_frames, resize_max_side
 
 # Kaba eşikler (TODO: ekip fotoğraflarıyla ayarla)
@@ -89,7 +89,7 @@ def analyze_image(rgb: np.ndarray, slot_hint: str | None = None) -> dict:
     if max(h, w) < MIN_IMAGE_SIDE:
         W.append(warn("small_image", "Fotoğrafın çözünürlüğü düşük. Mümkünse telefonun ana kamerasıyla yeniden çekin."))
 
-    small, _ = resize_max_side(rgb, config.LANDMARK_MAX_SIDE)
+    small, small_scale = resize_max_side(rgb, config.LANDMARK_MAX_SIDE)
     try:
         faces = landmarks.detect(small)
     except RuntimeError:
@@ -99,8 +99,34 @@ def analyze_image(rgb: np.ndarray, slot_hint: str | None = None) -> dict:
 
     out["face_count"] = len(faces)
     if not faces:
+        # Yüz modeli ~60°'den sonra yüzü kaybeder: tam profil mi? Pose ile burun-kulak konumuna bak.
+        prof = None
+        try:
+            prof = pose.profile_side(small)
+        except Exception as exc:  # pose hatası kontrolü düşürmesin
+            out["metrics"]["pose_error"] = f"{type(exc).__name__}: {exc}"
+        if prof is not None:
+            for k in ("nose_px", "ear_px"):  # küçültülmüş görüntüden asıl piksele
+                prof[k] = [round(c / small_scale, 1) for c in prof[k]]
+            out["pose"] = prof
+        if prof is not None and prof["is_profile"]:
+            slot = f"{prof['side']}_90"
+            out["slot_guess"] = slot
+            if slot_hint == "front":
+                out["blocking"] = True
+                out["error"] = (
+                    "Bu fotoğraf yandan (profil) çekilmiş görünüyor. “Ön” yerine kameraya tam "
+                    "karşıdan baktığınız bir fotoğraf koyun."
+                )
+            elif slot_hint and slot_hint != "video" and slot_hint != slot:
+                W.append(warn(
+                    "slot_mismatch",
+                    f"Bu fotoğraf “{config.SLOT_LABELS_TR[slot]}” açısına benziyor ama "
+                    f"“{config.SLOT_LABELS_TR.get(slot_hint, slot_hint)}” yerine kondu. Yer değiştirmek ister misiniz?",
+                ))
+            return out
         # Ekip kararı: yalnız kullanıcı dosyayı "Ön" yerine koyduysa engel. İpucusuz dosya
-        # profil olabilir; asıl engel /api/reconstruct'taki küme kuralı (422).
+        # profil olabilir; asıl engel /api/reconstruct'taki küme kuralı.
         if slot_hint == "front":
             out["blocking"] = True
             out["error"] = (
