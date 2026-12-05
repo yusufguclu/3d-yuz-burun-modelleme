@@ -27,7 +27,7 @@ let flameAnchors = null
 let noseMask = null
 
 const uploadGroups = [
-  { label: 'Zorunlu fotoğraflar', slots: [
+  { label: 'Fotoğraflar', slots: [
     { id: 'front', label: VIEWS.front.label, angle: 0 },
     { id: 'right_45', label: VIEWS.right45.label, angle: 45 },
     { id: 'left_45', label: VIEWS.left45.label, angle: -45 },
@@ -201,7 +201,7 @@ Alpine.data('app', () => ({
 
   get canGenerate() {
     return !this.generating && !this.checking && !this.unassigned.length &&
-      this.uploadGroups[0].slots.every(slot => this.uploads[slot.id])
+      (this.uploads.video || this.uploadGroups[0].slots.every(slot => this.uploads[slot.id]))
   },
   get photoViews() { return slots.filter(({ id, video }) => !video && this.photoCameras[id]) },
   get viewLabel() { return VIEWS[this.currentView]?.label ?? '' },
