@@ -144,6 +144,7 @@ Alpine.data('app', () => ({
   stageTimes: [],
   modelWarnings: [],
   modelId: null,
+  geometrySource: null,
   exportModelId: '',
   paftaModelId: null,
   exporting: false,
@@ -201,7 +202,11 @@ Alpine.data('app', () => ({
 
   get canGenerate() {
     return !this.generating && !this.checking && !this.unassigned.length &&
-      (this.uploads.video || this.uploadGroups[0].slots.every(slot => this.uploads[slot.id]))
+      (this.uploadGroups[0].slots.every(slot => this.uploads[slot.id]) || Boolean(this.uploads.video))
+  },
+  // Yalnız video ile model: arka uç videonun ön ve çapraz karelerini fotoğraf gibi kullanır.
+  get videoOnly() {
+    return Boolean(this.uploads.video) && !this.uploadGroups[0].slots.every(slot => this.uploads[slot.id])
   },
   get photoViews() { return slots.filter(({ id, video }) => !video && this.photoCameras[id]) },
   get viewLabel() { return VIEWS[this.currentView]?.label ?? '' },
@@ -350,7 +355,6 @@ Alpine.data('app', () => ({
 
   async addUploads(fileList) {
     if (!fileList?.length || this.generating || this.checking) return
-    this.startClock()
     this.checking = true
     this.uploadError = ''
     this.uploadWarnings = []
@@ -433,6 +437,10 @@ Alpine.data('app', () => ({
     this.generating = true
     this.uploadError = ''
     this.progressLabel = '3D model oluşturuluyor'
+    // Süre "3D modeli oluştur"a basıldığı anda başlar, model ilk kez çizilince durur (F18).
+    this.stopClock()
+    this.elapsed = 0
+    this.startClock()
     try {
       this.ensureViewer()
       const assigned = Object.entries(this.uploads)
@@ -478,6 +486,10 @@ Alpine.data('app', () => ({
       this.modelWarnings = warningsList(result?.warnings)
       if (result?.model_json_url && !metadata) this.modelWarnings.push('Model ölçümleri okunamadı. Varsayılan çapalar kullanılabilir.')
       this.modelId = result?.model_id ?? null
+      this.geometrySource = result?.geometry_source ?? metadata?.geometry_source ?? null
+      if (this.geometrySource && this.geometrySource !== 'fit') {
+        this.modelWarnings.push('Bu modelin şekli ortalama şablondan geliyor; kişiye özel yüz oturtma çalışmadı. Doku kişiye ait, burun şekli değil.')
+      }
       this.exportModelId = result?.model_id ?? viewer.model.name ?? 'model'
       this.paftaModelId = MOCK_API || template ? null : this.modelId
       this.loadScenarios()
@@ -506,6 +518,7 @@ Alpine.data('app', () => ({
     this.stageTimes = []
     this.modelWarnings = []
     this.modelId = null
+    this.geometrySource = null
     this.exportModelId = ''
     this.paftaModelId = null
     this.deleteNotice = ''
@@ -567,7 +580,10 @@ Alpine.data('app', () => ({
     this.verification = []
     viewer.penTrace.toolId = null
     const head = viewer.headMesh
-    const vertexMap = modelVertexMap ?? staticVertexMap
+    // UV'li GLB'ler her köşenin FLAME numarasını _FLAME_INDEX özniteliğinde taşır (assets/README.md).
+    const flameIndex = head?.geometry.getAttribute('_flame_index')
+    const embeddedMap = flameIndex ? Array.from(flameIndex.array, Math.round) : null
+    const vertexMap = modelVertexMap ?? (isVertexMap(embeddedMap) ? embeddedMap : null) ?? staticVertexMap
     const map = head && vertexMap?.length === head.geometry.getAttribute('position').count ? vertexMap : null
     viewer.noseDeformer = this.noseConfig && head
       ? new NoseDeformer(head, Alpine.raw(this.noseConfig), map, noseMask, modelAnchors, flameAnchors)
