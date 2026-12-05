@@ -9,7 +9,7 @@ Her şey bu makinede çalışır; internete veri gitmez.
 cd backend
 py -3.11 -m venv .venv
 .\.venv\Scripts\python -m pip install -r requirements-cpu.txt   # GPU makinede requirements.txt (dosya başına bakın)
-.\.venv\Scripts\python scripts\download_models.py   # MediaPipe Face Landmarker (~3,7 MB) -> models/
+.\.venv\Scripts\python scripts\download_models.py   # Face Landmarker (~3,7 MB) + Pose Landmarker full (~9,4 MB) -> models/
 ```
 
 Model dosyası repoya girmez (`backend/.gitignore`). Yoksa sunucu yine açılır, ama yaw hesaplanmaz.
@@ -63,9 +63,15 @@ Yuva kimlikleri: `front`, `right_45`, `left_45`, `right_90`, `left_90`, `video`.
 
 - Uyarılar `{"code", "message"}`; kullanıcı "Yine de devam et" diyebilir. **Tek engel:** ön fotoğrafta yüz yok.
   - `/api/check`: yalnız `slot=front` gönderildiyse ve yüz yoksa `blocking: true` + `error`. İpucusuz ya da başka
-    yuvadaki dosyada yüz yoksa yalnız `no_face` uyarısı ve `slot_guess: null` (profilde MediaPipe yüzü sık kaçırır).
+    yuvadaki dosyada yüz yoksa önce **Pose** denenir (aşağıda); profil değilse `no_face` uyarısı ve `slot_guess: null`.
   - `/api/reconstruct`: hiçbir fotoğraf yüzü bulunmuş "Ön" yuvasında değilse HTTP 400, `code: "no_front_face"`, `blocking: true`.
 - Yaw eşikleri: ön < 15°, çapraz 25–60°, profil > 60°; 15–25° arası en yakın yuvaya atanır + uyarı.
+- **Profil (Pose):** Yüz modeli baş ~60°'den fazla dönünce yüzü kaybediyor (gerçek videoda iki yanda ~59°).
+  Yüz bulunamayan fotoğrafta MediaPipe Pose Landmarker burun ve kulakları bulur; burun kulak aralığının
+  dışındaysa (oran ≥ 1,2) fotoğraf profildir ve taraf burnun yönünden çıkar (`YAW_SIGN` ile aynı "sağ" kuralı).
+  Sonuç: `slot` = `right_90`/`left_90`, uyarı yok; yanıtta `pose` = `{side, ratio, nose_px, ear_px, visibility}`
+  (piksel, A'nın siluet hizalaması için kaba başlangıç). Profil fotoğrafı "Ön" yerine konduysa engel.
+  Videonun yüzsüz profil adaylarında da taraf Pose ile doğrulanır. Pose modeli yoksa eski davranış sürer.
 - **Sağ-sol işareti** tek sabitte: `pipeline/config.py` → `YAW_SIGN = -1`. Pozitif yaw = kişinin kendi sağı
   (kamera sol yanağı görür); gerçek fotoğrafla doğrulandı. "Sağ"ın anlamı (kişinin sağı mı, görünen yanak mı)
   ekip kararı bekliyor; değişirse yalnız bu sabit +1 yapılır.
