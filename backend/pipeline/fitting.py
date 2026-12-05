@@ -45,6 +45,7 @@ class FitView:
     wh: tuple[int, int]             # (genişlik, yükseklik)
     f35: float | None = None        # EXIF 35 mm eşdeğeri
     yaw: float | None = None        # derece (bilgi; görünürlük geometrik)
+    kind: str = "image"             # "image" | "frame" (video karesi): iris ölçeğinde fotoğraf önceliği
 
 
 @dataclass
@@ -260,7 +261,7 @@ def fit_from_views(views, safe_mode: bool = False, device: str = "cpu") -> dict:
             w, h = int(v.qc.get("width")), int(v.qc.get("height"))
         pts = np.asarray(v.landmarks, np.float32)[:, :2] * np.array([w, h], np.float32)
         name = f"{v.slot or 'view'}#{v.index}"
-        fv.append(FitView(name, pts, (w, h), (v.qc or {}).get("f35"), v.yaw))
+        fv.append(FitView(name, pts, (w, h), (v.qc or {}).get("f35"), v.yaw, v.kind))
         used.append(v)
     if not fv:
         raise ValueError("oturtma için yüz noktası olan görünüm yok")
@@ -269,12 +270,16 @@ def fit_from_views(views, safe_mode: bool = False, device: str = "cpu") -> dict:
     for cam in res.cameras:
         v = by_name[cam["view_id"]]
         cam.update({"view_index": v.index, "slot": v.slot, "kind": v.kind})
-    anchors = {k: res.vertices[i].round(6).tolist() for k, i in _anchor_vertices().items()}
+    from . import scale
+
+    verts, cams, scale_info = scale.apply(res.vertices, res.cameras, scale.measure(fv, res.cameras, res.vertices))
+    anchors = {k: verts[i].round(6).tolist() for k, i in _anchor_vertices().items()}
     return {
-        "vertices": res.vertices, "faces": flame.faces_np, "anchors": anchors, "cameras": res.cameras,
+        "vertices": verts, "faces": flame.faces_np, "anchors": anchors, "cameras": cams,
         "metrics": {"fit": {"f35": round(res.f35, 2), "beta_norm": round(float(np.linalg.norm(res.beta)), 3),
                             "per_view": res.per_view, "timings_ms": res.timings_ms,
-                            "skipped_views": [{"view": n, "reason": r} for n, r in res.skipped]}},
+                            "skipped_views": [{"view": n, "reason": r} for n, r in res.skipped]},
+                    "scale": scale_info},
         "source": "fit",
     }
 

@@ -267,7 +267,15 @@ Süre: ısınmış ~1,1 sn (CPU), ısınma ~2,5 sn. Bölgeye göre en büyük ha
 
 ### Faz 2 (20:00–01:00) → G2 (v0.5, zorunlular 4 yüzde, < 60 sn)
 
-1. [ ] **Ölçek (iris):** ön fotoğrafta `IPD_mm = 11.7 × IPD_px / iris_çapı_px` (iris ve göz bebekleri aynı derinlikte, perspektif sadeleşir). Modeli bu IPD'ye ölçekle. Cetvel ölçümleriyle karşılaştır; FLAME'in kendi ölçeği daha yakınsa varsayılan o. 54–74 mm dışında uyar. Belirsizlik ±%4 (sunumda söylenecek).
+1. [x] **Ölçek (iris)** — `backend/pipeline/scale.py` (dal `feat/a-iris-olcek`, PR #8 birleşince açılacak)
+   - Karşıdan görünümlerde (oturtulmuş kameradan ±20°; fotoğraf varsa yalnız fotoğraflar) `IPD_yakın = 11,7 × IPD_px / iris_yatay_çapı_px`; iki iris çapı %15'ten fazla farklıysa görünüm atlanır.
+   - **Yakınsama düzeltmesi:** kişi yakındaki kameraya bakıyor, gözler içe dönük → `IPD_uzak = IPD_yakın + 2 · 11 mm · sin θ`, θ oturtulmuş kameranın göz uzaklığından (ölçekten bağımsız). FLAME'in gözleri paralel → uzak IPD ile karşılaştırılır.
+   - Mesh ve kamera `t`'si s = IPD_uzak / IPD_model ile ölçeklenir; izdüşüm değişmez (0,0001 px). 54–74 mm dışında ölçek uygulanmaz + uyarı. `metrics.scale`'de görünüm başına ayrıntı.
+   - Anahtar: `BURUN_SCALE=flame` → ölçek uygulanmaz, yalnız ölçülür.
+   - Göz bebeği köşeleri: FLAME 4051 (sol, +X), 4597 (sağ, −X). MediaPipe iris: 468–472 kişinin sağ gözü, 473–477 sol göz; yatay çap 469↔471 / 474↔476.
+   - **yuz-tuna:** IPD yakın 58,0 mm → uzak **60,7 mm**; oturtulmuş FLAME IPD 63,35 mm → ölçek **0,9585** (−%4,2). Ölçekli: burun uzunluğu 49,6 mm, kanat tabanı 34,1 mm, kafa 21 × 31 × 22 cm.
+   - [ ] **Cetvel doğrulaması (Tuna):** cetvelle ölçülen göz bebeği mesafesiyle karşılaştır. İris uzak IPD'si cetvele FLAME'in 63,35'inden daha yakınsa varsayılan `iris` kalır; değilse `BURUN_SCALE=flame`. Cetvelle ölçüm genelde "uzak PD"dir (karşıya bakarken); emin değilsen nasıl ölçüldüğünü not et.
+   - Belirsizlik: iris çapı kişiden kişiye ±0,5 mm → ölçekte ±%4 (sunumda sınır olarak söylenecek).
 2. [ ] **Profil kaynağı:** ±90° fotoğraf varsa o; yoksa D'nin `roles` içinde `silhouette` olan video kareleri (yüzsüz profil adayı, taraf başına bir; \|yaw\| ≥ 60° yüzlü kareler). MediaPipe ~59°'de yüzü kaybediyor.
 3. [ ] **Profil kamerası:** profil karelerinde nokta YOK (D'nin ölçümü) → yaw ±90° başlangıç (taraf `slot`'tan), video karesinin odak/çözünürlüğüyle; burun hariç alın–dudak–çene konturuyla 2D benzerlik ICP'si. Kişi maskesi (selfie multiclass) ile siluet çıkar.
 4. [ ] **±45° burun konturu → `silhouettes.json`** (D katılır): ten tene durduğu için maske ayıramaz, kenar tabanlı. MediaPipe burun noktalarıyla ilgi bölgesi → bilateral filtre + Scharr → kaba modelin izdüşen konturuna dik doğrultuda ±15 px içinde kenar ara → nasion → pronasale → subnazale boyunca 40 nokta. Debug görseli yalnız yerelde. Hedef < 3 sn.

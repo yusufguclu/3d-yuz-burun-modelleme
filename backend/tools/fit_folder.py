@@ -18,6 +18,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "backend"))
 from pipeline.fitting import FitView, fit_multiview  # noqa: E402
 from pipeline.flame import get_flame  # noqa: E402
+from pipeline import scale  # noqa: E402
 
 
 def load_cache(folder: Path) -> list[FitView]:
@@ -96,6 +97,11 @@ def main():
     for tag, key, vs in runs:
         res = fit_multiview(vs, flame, device=args.device)
         report(tag, res)
+        info = scale.measure(vs, res.cameras, res.vertices)
+        _, _, info = scale.apply(res.vertices, res.cameras, info)
+        print(f"  iris ölçeği: IPD yakın {info.get('ipd_near_mm')} mm, uzak {info.get('ipd_far_mm')} mm "
+              f"(kullanılan: {info['used']}); FLAME IPD {info['ipd_model_mm']} mm -> ölçek {info['scale']}"
+              + (f"; UYARI: {info['warning']}" if info.get("warning") else ""))
         write_obj(out / f"fit_{key}.obj", res.vertices, flame)
         l0, ls, le = flame.landmark_basis(len(res.beta), res.psi.shape[1])
         by_name = {v.name: v for v in vs}  # atlanan görünüm olabilir
