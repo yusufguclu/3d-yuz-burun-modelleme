@@ -36,5 +36,6 @@ outputs/
 *.glb
 *.obj
 *.mtl
-# Adım 0 şablonu FLAME lisansı doğrulanınca açılır:
-# !assets/flame_base.glb
+# Adım 0 şablonu (FLAME 2023 Open, CC-BY-4.0 doğrulandı; atıf: assets/README.md)
+!assets/flame_base.glb
+!assets/flame_base.obj
