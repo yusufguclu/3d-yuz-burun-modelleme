@@ -17,7 +17,7 @@ import json
 
 # A/B modülleri (texture, export) ağır bağımlılık getirir (open3d, trimesh); aşama içinde
 # geç içe aktarılır ki eksik paket sunucuyu düşürmesin, yalnız o aşama geri düşsün.
-from . import config, fallback, fit, io, landmarks, nose, qc
+from . import config, fallback, fit, io, landmarks, nose, pose, qc
 from .context import Context, Geometry, View
 
 log = logging.getLogger("burun.runner")
@@ -73,8 +73,17 @@ def _frame_views(video: View, selected: list[dict], start: int) -> list[View]:
                 fv.roles.append("silhouette")
             elif abs(yaw) >= config.YAW_FRONT_MAX:
                 fv.roles.append("texture")
-        else:  # yüzsüz profil adayı
-            fv.slot = f"{e['side']}_90"
+        else:  # yüzsüz profil adayı: taraf son yaw'dan; Pose varsa onunla doğrula
+            side = e["side"]
+            try:
+                prof = pose.profile_side(img)
+            except Exception:
+                prof = None
+            if prof is not None:
+                fv.qc["pose"] = prof
+                if prof["is_profile"]:
+                    side = prof["side"]
+            fv.slot = f"{side}_90"
             fv.roles.append("silhouette")
         out.append(fv)
     return out
@@ -89,6 +98,7 @@ def _public_view(v: View) -> dict:
         "width": q.get("width"), "height": q.get("height"),
         "face_found": q.get("face_found"), "warnings": q.get("warnings", []),
         "roles": v.roles,
+        "pose": q.get("pose"),  # yüzsüz profilde burun/kulak pikselleri ve taraf (A için)
     }
     if v.kind == "video":
         d["frames"] = v.frames

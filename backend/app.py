@@ -30,6 +30,7 @@ from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from pipeline import config, io, landmarks, qc, runner
+from pipeline import pose
 from pipeline.context import Context, View
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -103,6 +104,7 @@ async def lifespan(app: FastAPI):
     log.info("açılış temizliği: %d öğe silindi, %d başarısız", res["deleted"], len(res["failed"]))
     t0 = time.perf_counter()
     ok = landmarks.available()  # ısınma: modeli şimdi yükle
+    log.info("Pose Landmarker %s", "hazır" if pose.available() else "YOK (profil tarafı bulunamaz)")
     log.info("Face Landmarker %s (%.0f ms)", "hazır" if ok else "YOK", (time.perf_counter() - t0) * 1000)
     if not config.TEMPLATE_GLB.exists():
         log.warning("assets/flame_base.glb yok: /api/reconstruct yer tutucu kafa döner")
@@ -223,6 +225,8 @@ def health():
         "safe_mode": config.SAFE_MODE,
         "landmarker": landmarks.available(),
         "landmarker_error": landmarks.load_error(),
+        "pose": pose.available(),
+        "pose_error": pose.load_error(),
         "template_glb": config.TEMPLATE_GLB.exists(),
         "frontend_dist": config.FRONTEND_DIST.is_dir(),
         "slots": [{"id": s, "label": config.SLOT_LABELS_TR[s]} for s in config.SLOTS],
