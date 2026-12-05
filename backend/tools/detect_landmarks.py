@@ -1,6 +1,6 @@
 """Geliştirme aracı (A): bir klasördeki fotoğraflarda MediaPipe noktalarını bulur, yalnız SAYISAL özet yazar.
 
-Görüntü göstermez, kaydetmez. Noktalar outputs/debug/<klasör adı>/landmarks.npz'ye önbelleklenir
+Görüntü göstermez, kaydetmez. Noktalar workspace/debug/<klasör adı>/landmarks.npz'ye önbelleklenir
 (outputs/ gitignore'da). Yaw kuralı D'nin pipeline/config.py'si ile aynı: ham yaw = atan2(R[0,2], R[2,2]),
 YAW_SIGN = -1 ile çarpılır; POZİTİF yaw = kişinin kendi sağına dönmesi (right45/right90).
 
@@ -84,7 +84,7 @@ def main():
     folder = Path(args.folder)
     files = sorted(p for p in folder.iterdir() if p.suffix.lower() in IMG_EXT | VID_EXT)
     lm = make_landmarker()
-    out_dir = ROOT / "outputs" / "debug" / folder.name
+    out_dir = ROOT / "workspace" / "debug" / folder.name
     out_dir.mkdir(parents=True, exist_ok=True)
     cache, plan = {}, []
     for i, p in enumerate(files):
