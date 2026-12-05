@@ -4,7 +4,7 @@ Dec 5, 2026 · @yusuf guclu
 
 ## 0. Tek bakışta
 
-Hedef 135 puanın tamamı: 100 temel + 35 bonus. Yöntem: FLAME kafa şablonu + çok açılı yüz noktası oturtma + profil siluetiyle burun düzeltme + fotoğraflardan doku. Ağır yapay zekâ ağı yok; RTX 3060'ta 10–20 sn, GPU'suz bile 1 dakikanın altında.
+Hedef 135 puanın tamamı: 100 temel + 35 bonus. Yöntem: FLAME kafa şablonu + çok açılı yüz noktası oturtma + profil siluetiyle burun düzeltme + fotoğraflardan doku. Ağır yapay zekâ ağı yok; GPU'lu makinede 10–20 sn, GPU'suz bile 1 dakikanın altında.
 
 - **Kazanma formülü:** A'yı (40) kaliteyle, B ve C'nin (50) tamamını eksiksiz özellikle, 35 bonusun tamamını sağlamlıkla al. Bonuslar neredeyse A kadar.
 - **Burun kişiye özgü:** ±45° fotoğraflar burnu derinlikte görür; profil fotoğrafı ya da videonun en çok dönmüş karesi burnun profil eğrisini birebir verir; model bu eğriye önce burna özel FLAME modlarıyla, sonra köşe köşe oturtulur (3. bölüm).
@@ -20,10 +20,10 @@ Hedef 135 puanın tamamı: 100 temel + 35 bonus. Yöntem: FLAME kafa şablonu + 
 
 | Kişi | Rol | Makine | Test günü görevi |
 | --- | --- | --- | --- |
-| A | Geometri: FLAME oturtma, ölçek, burun modları, profil siluetı ve ±45° burun konturu, burun ince ayarı | RTX 3050'li laptop | Yedek makine, hata ayıklama |
-| B | Doku ve dışa aktarma: UV dokusu, GLB/OBJ ve model.json, hız | RTX 3060'lı laptop (üretim makinesi) | Operatör |
-| C | Ön yüzün tamamı: yükleme, görüntüleyici, 6 görünüm, 12 burun aracı, karşılaştırma, ölçüm, fark haritası, pafta, mobil | Mac | Dışa aktarma kontrolü, sunum ekranı |
-| D | Girdi ve API: dosya açma, kalite kontrol, video kareleri, FastAPI ve akış; işi bitince A ve B'ye yardım; 06:00'dan sonra sunum ve belgeler | GPU'suz Windows laptop | Kayıt ve yükleme |
+| A (Tuna) | Geometri: FLAME oturtma, ölçek, burun modları, profil siluetı ve ±45° burun konturu, burun ince ayarı | GPU'lu Windows laptop | Yedek makine, hata ayıklama |
+| B (Yasin) | Doku ve dışa aktarma: UV dokusu, GLB/OBJ ve model.json, hız | GPU'lu Windows laptop | Operatör (ana üretim makinesi) |
+| C (Ayberk) | Ön yüzün tamamı: yükleme, görüntüleyici, 6 görünüm, 12 burun aracı, karşılaştırma, ölçüm, fark haritası, pafta, mobil | Mac | Dışa aktarma kontrolü, sunum ekranı |
+| D (Yusuf) | Girdi ve API: dosya açma, kalite kontrol, video kareleri, FastAPI ve akış; işi bitince A ve B'ye yardım; 06:00'dan sonra sunum ve belgeler | GPU'suz Windows laptop | Kayıt ve yükleme |
 
 İşi biten A ve B'ye yardım eder; siluet ve kontur A'nın, D işini bitirince ona katılır. Ekip harfleri A–D; yarışmadaki "Kişi 1–3" test yüzleri demek. Herkes kendi modülünde kodlama asistanı kullanır.
 
@@ -48,7 +48,7 @@ En kritik iş FLAME kaydı: ana yol bu dosyalara bağlı, kayıt hemen başlamal
 
 - [ ] **Herkes:** Planı 10 dakikada oku, yöntemi onayla, isimleri A/B/C/D'ye yerleştir.
 - [ ] **A:** flame.is.tue.mpg.de'ye kayıt ol, e-postayı onayla, FLAME 2023 Open'ı indir, lisansı oku. 16:00'ya kadar inmezse 14. bölümdeki B planı. İner inmez Adım 0: flame\_base.glb (β = 0, UV'li), nose\_mask.json ve nokta eşlemesi main'e; herkes bunlarla başlar.
-- [ ] **B (3060'lı makine):** Python 3.11 sanal ortamı; torch (CUDA), mediapipe, opencv-python, numpy, scipy, fastapi, uvicorn, open3d, trimesh, pillow, pillow-heif, imageio-ffmpeg. Hepsinin 3.11 tekerleği olduğunu kurulumda doğrula.
+- [ ] **B (GPU'lu makine):** Python 3.11 sanal ortamı; torch (CUDA), mediapipe, opencv-python, numpy, scipy, fastapi, uvicorn, open3d, trimesh, pillow, pillow-heif, imageio-ffmpeg. Hepsinin 3.11 tekerleği olduğunu kurulumda doğrula.
 - [ ] **C:** GitHub'da özel repo (sonra jüriye açılacak). İlk commit'te .gitignore: data/, outputs/, \*.heic, \*.jpg, \*.jpeg, \*.mov, \*.mp4, \*.glb, \*.obj, \*.pkl, \*.npz; istisna: assets/ altındaki Adım 0 dosyaları (lisansı uygunsa). Arayüz görselleri SVG olsun. Vite + düz JS/TS + Three.js iskeleti; kütüphaneler npm ile yerelde, CDN yok.
 - [ ] **D:** Organizasyona aşağıdaki soruları sor; çekim köşesini hazırla (düz açık renk duvar, eşit ışık); 15:30'da 4 kişinin test çekimini yönet; herkesin göz bebekleri arası mesafesini cetvelle ölç. GPU'suz laptopta kendi ortamını kur (9. bölüm).
 
@@ -111,12 +111,12 @@ Kaynaklar: [Skullptor proje sayfası](https://ubisoft-laforge.github.io/characte
 | MICA/DECA başlangıcı | Şimdilik yok | FLAME 2020 ve ticari olmayan lisans ister; kurulum 1–2 saat |
 | Leeds burun veritabanı | Kullanılmıyor | 44 burun bir yüz modelinden üretilmiş; en yakınını seçmek kişinin kendi burnunu vermez; FLAME'e kayıt 3–5 saat |
 | Diğer burun veri setleri (Headspace, FaceScape) | Kullanılmıyor | Ticari olmayan lisans ve imzalı başvuru istiyorlar; etkinlik süresinde gelmez |
-| Emniyet kemeri (yalnız yüz maskesi) | Kurulmuyor | Kişi 1 güvencesi: güvenli mod ve 3050'deki yedek makine |
+| Emniyet kemeri (yalnız yüz maskesi) | Kurulmuyor | A güvencesi: güvenli mod ve yedek GPU'lu makine |
 | Oturtma kodu | Kendimiz yazıyoruz | Multiview-3DMM-Fitting yalnız referans: FLAME 2020, burunda 9 noktalı landmark, lisansı doğrulanamadı |
 
 Kaynaklar: [Leeds burun veritabanı (CC BY 4.0)](https://archive.researchdata.leeds.ac.uk/1084/), [Multiview-3DMM-Fitting](https://github.com/YuelangX/Multiview-3DMM-Fitting).
 
-### Akış ve hedef süreler (3060 için tahmin)
+### Akış ve hedef süreler (GPU'lu makine için tahmin)
 
 1. **Girdi:** Fotoğrafları EXIF yönüne göre düzelt, HEIC aç; videodan \~16 kare çıkar (ffmpeg). 1–2 sn.
 2. **Yüz noktaları:** MediaPipe Face Landmarker; her görüntüde 478 nokta, iris ve ifade katsayıları. Yaw'a göre yuvaları otomatik ata, kalite kontrol yap. \~1 sn.
@@ -286,7 +286,7 @@ B dokuyu üretir, modeli dışa aktarır ve akışı üretim makinesinde 1 dakik
 
 ### İlk 2 saat (15:00–17:00)
 
-- [ ] 3060'ta ortam (1. bölüm); MediaPipe face\_landmarker.task ve selfie multiclass segmentasyon modellerini indir.
+- [ ] GPU'lu makinede ortam (1. bölüm); MediaPipe face\_landmarker.task ve selfie multiclass segmentasyon modellerini indir.
 - [ ] UV rasterleştirme önbelleği: A'nın Adım 0 şablonuyla texel → üçgen + barisentrik tablo; bir kez hesaplanır.
 - [ ] GLB yazıcı: trimesh, doku gömülü JPEG, metre birimi, roughness 0,85, metallic 0; C'nin görüntüleyicisinde açılıyor.
 - [ ] Şablon ve ön fotoğrafla ilk izdüşüm denemesi; A'nın kameraları gelene kadar cv2.solvePnP ile.
@@ -295,7 +295,7 @@ B dokuyu üretir, modeli dışa aktarır ve akışı üretim makinesinde 1 dakik
 
 1. **İlk doku:** Ön ve ±45° görünümlerden basit ağırlıklı ortalama (görünür × max(0, n·v)³). Kaba ama uçtan uca.
 2. **Dışa aktarma:** outputs/\<id>/ altına model.glb (doku gömülü), model.obj + .mtl + texture.png ve model.json (çapa noktaları, kameralar, süreler).
-3. **Entegrasyon:** D'nin API'siyle 3060'ta uçtan uca ilk çalıştırma.
+3. **Entegrasyon:** D'nin API'siyle GPU'lu makinede uçtan uca ilk çalıştırma.
 
 ### Faz 2 (20:00–01:00) → G2
 
@@ -307,12 +307,12 @@ B dokuyu üretir, modeli dışa aktarır ve akışı üretim makinesinde 1 dakik
 
 ### Faz 3 (01:00–06:00) → G3
 
-- **Hız:** Doku için 2048 px görüntü, görünüm başına iş parçacığı; 3060'ta doku + GLB 4 sn altı. Isınma ve süre ölçümü D ile birlikte.
+- **Hız:** Doku için 2048 px görüntü, görünüm başına iş parçacığı; GPU'lu makinede doku + GLB 4 sn altı. Isınma ve süre ölçümü D ile birlikte.
 - **Kötü görünümü çıkar:** A'nın görünüm başına yeniden izdüşüm hatası eşiği aşarsa o görünüm dokuya katılmaz.
 
 ### Bitti tanımı (hedefler)
 
-- 4 yüzde doku + GLB 3060'ta 4 sn altında; toplam akış 3060'ta 20 sn, CPU'da 40 sn altında.
+- 4 yüzde doku + GLB GPU'lu makinede 4 sn altında; toplam akış GPU'da 20 sn, CPU'da 40 sn altında.
 - Dikiş ve hayalet (çift kenar) görünmüyor.
 - outputs/\<id>/ altında GLB, OBJ + MTL + PNG ve model.json otomatik oluşuyor.
 
@@ -392,7 +392,7 @@ D dosyaları açar, kalite kontrolünü ve video karelerini yapar, FastAPI sunuc
 1. **Yuva atama:** MediaPipe dönüşüm matrisinden yaw: ön 15°'nin altında, çaprazlar 25–60°, profil 60°'nin üstünde (ya da yüz yoksa siluetle). Sağ-sol işaretini kendi fotoğraflarınızla doğrulayın.
 2. **Akış:** /api/reconstruct → girdi → noktalar → A'nın geometrisi → B'nin dokusu ve dışa aktarması; aşama süreleri yanıtta.
 3. **Video kareleri:** 15°'lik yaw kovaları (−75° … +75°), her kovada en keskin kare (Laplace varyansı); \~8–16 kare.
-4. **Ön yüz dağıtımı:** Vite'ın derlediği dist/ klasörünü FastAPI aynı adresten (127.0.0.1:8000) sunar; uygulama tek komutla açılır. G1'de 3060 ve 3050'ye ilk kurulum, her kapıda C'nin son derlemesiyle güncelle.
+4. **Ön yüz dağıtımı:** Vite'ın derlediği dist/ klasörünü FastAPI aynı adresten (127.0.0.1:8000) sunar; uygulama tek komutla açılır. G1'de ana ve yedek GPU'lu makinelere ilk kurulum, her kapıda C'nin son derlemesiyle güncelle.
 
 ### Faz 2 (20:00–01:00) → G2
 
@@ -455,7 +455,7 @@ Geliştirme seti verilmiyor; test setimiz kendi yüzlerimiz. 15:30'da 4 kişi ik
 Hedef: üç yüz 12:45'e kadar bitmiş, yükleme 12:55'te tamam. Operatör B, kayıt ve yükleme D, yedek makine A, dışa aktarma kontrolü C.
 
 1. **12:00** Sert dondurma: v1.0-rc etiketi iki makinede de çalışıyor.
-2. **12:10** 3060 prize takılı, yüksek performans modu, gereksiz uygulamalar kapalı, en az 10 GB boş disk, outputs/ boş. Sunucu açık, ısınma çalıştırması yapıldı, tarayıcı yükleme ekranında.
+2. **12:10** Ana üretim makinesi prize takılı, yüksek performans modu, gereksiz uygulamalar kapalı, en az 10 GB boş disk, outputs/ boş. Sunucu açık, ısınma çalıştırması yapıldı, tarayıcı yükleme ekranında.
 3. **12:20** OBS: tam ekran ve saat görünür (Windows saati ya da OBS saat kaynağı); 1080p, 30 fps, \~2500 kbps. 30 dakika ≈ 0,6 GB, dosya sınırı 2 GB. 10 saniyelik deneme kaydı al.
 4. **12:28** Kayıt başlar. 12:30'da kod etiketi v1.0 ve push.
 5. **12:30** Veri gelir → C:\\test\\yuz-1, yuz-2, yuz-3. Dosya sayısını ve formatları kontrol et.
@@ -470,7 +470,7 @@ Hedef: üç yüz 12:45'e kadar bitmiş, yükleme 12:55'te tamam. Operatör B, ka
 1. Güvenli mod ile tekrar çalıştır.
 2. Videoyu çıkarıp tekrar çalıştır.
 3. Yuvaları elle ata.
-4. Aynı sürümle yedek makinede (3050) çalıştır.
+4. Aynı sürümle yedek GPU'lu makinede çalıştır.
 
 12:30'dan sonra kod değişmez; tüm geri düşüşler arayüzdeki anahtarlarla yapılır.
 
@@ -515,7 +515,7 @@ Yüz-1 modelini döndür → "Kemer" aracını seç, kamera profile döner → �
 | 4. Burun nasıl kişinin kendi burnu? | 3. bölümdeki 3 katman; örtüşme görünümünde profil sapması mm olarak görünür. |
 | 5. mm değerini nasıl doğruladınız? | Ölçek iris çapından gelir ve çekimde cetvelle ölçülen göz bebeği mesafeleriyle karşılaştırılır. Otomatik testler her aracın kontrol noktasının tam değer kadar hareket ettiğini ölçer; ölçüm çizgileri ve fark haritası bunu canlı gösterir. |
 | 6. Nerede yetersiz kaldınız? | Saç gerçek geometri değil, boyalı yüzey; fotoğraf ışığı dokuda gömülü; burun deliği içi modellenmiyor; ölçekte yaklaşık ±%4 belirsizlik; yumuşak doku tepkisi simüle edilmiyor. Daha fazla sürede: normal tahminiyle ince ayrıntı, ışık arındırma, saç modeli. |
-| 7. En çok süre nerede, hangi donanım? | Ekrandaki aşama süreleri (muhtemelen doku en uzun); RTX 3060 ve CPU yedeği. |
+| 7. En çok süre nerede, hangi donanım? | Ekrandaki aşama süreleri (muhtemelen doku en uzun); GPU'lu ana makine ve yedek makine. |
 | 8. Lisanslar ve gizlilik? | 13. bölümdeki tablo; tamamen yerel işlem, bulut yok, fotoğraflar repoya girmez, "Verileri sil" düğmesi, etkinlik sonunda silme. |
 
 ## 13. Gizlilik ve lisans kuralları
