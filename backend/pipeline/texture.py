@@ -14,6 +14,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
+import threading
 from typing import Any
 
 import cv2
@@ -39,6 +40,58 @@ register_heif_opener()
 
 DEFAULT_LANDMARKER_MODEL = ROOT / "backend" / "models" / "face_landmarker.task"
 DEFAULT_SEGMENTER_MODEL = ROOT / "backend" / "models" / "selfie_multiclass_256x256.tflite"
+
+_SEGMENTER_LOCK = threading.Lock()
+_LANDMARKER_LOCK = threading.Lock()
+_CACHED_SEGMENTER: mp_vision.ImageSegmenter | None = None
+_CACHED_LANDMARKER: mp_vision.FaceLandmarker | None = None
+
+try:
+    import torch as _torch  # type: ignore
+    import torch.nn.functional as _F  # type: ignore
+
+    _HAS_CUDA = bool(_torch.cuda.is_available())
+except Exception:
+    _torch = None
+    _F = None
+    _HAS_CUDA = False
+
+
+def _get_segmenter() -> mp_vision.ImageSegmenter | None:
+    global _CACHED_SEGMENTER
+    if _CACHED_SEGMENTER is None and DEFAULT_SEGMENTER_MODEL.exists():
+        with _SEGMENTER_LOCK:
+            if _CACHED_SEGMENTER is None:
+                _CACHED_SEGMENTER = mp_vision.ImageSegmenter.create_from_options(
+                    mp_vision.ImageSegmenterOptions(
+                        base_options=mp_python.BaseOptions(model_asset_path=str(DEFAULT_SEGMENTER_MODEL)),
+                        output_category_mask=True,
+                    )
+                )
+    return _CACHED_SEGMENTER
+
+
+def _get_landmarker() -> mp_vision.FaceLandmarker | None:
+    global _CACHED_LANDMARKER
+    if _CACHED_LANDMARKER is None and DEFAULT_LANDMARKER_MODEL.exists():
+        with _LANDMARKER_LOCK:
+            if _CACHED_LANDMARKER is None:
+                _CACHED_LANDMARKER = mp_vision.FaceLandmarker.create_from_options(
+                    mp_vision.FaceLandmarkerOptions(
+                        base_options=mp_python.BaseOptions(model_asset_path=str(DEFAULT_LANDMARKER_MODEL)),
+                        num_faces=1,
+                    )
+                )
+    return _CACHED_LANDMARKER
+
+
+def warmup_texture_models(texture_size: int = 2048) -> None:
+    """Sunucu açılışında UV önbelleği, CUDA bağlamı ve segmentasyon modelini RAM'e ön-yükler."""
+    tpl = build_or_load_uv_template()
+    build_or_load_uv_raster_cache(tpl, size=texture_size)
+    _get_segmenter()
+    if _HAS_CUDA and _torch is not None:
+        _torch.zeros(1, device="cuda")
 
 # MediaPipe 478 landmark -> bölünmemiş FLAME 5023 köşe indeksleri (geçici solvePnP için)
 MP_TO_FLAME_PNP: list[tuple[int, int]] = [
@@ -154,16 +207,11 @@ def estimate_camera_solvepnp(
         )
     else:
         mp_img = mp.Image(image_format=mp.ImageFormat.SRGB, data=image_rgb)
-        if landmarker is not None:
-            res = landmarker.detect(mp_img)
-        else:
-            with mp_vision.FaceLandmarker.create_from_options(
-                mp_vision.FaceLandmarkerOptions(
-                    base_options=mp_python.BaseOptions(model_asset_path=str(DEFAULT_LANDMARKER_MODEL)),
-                    num_faces=1,
-                )
-            ) as lm:
-                res = lm.detect(mp_img)
+        lm = landmarker or _get_landmarker()
+        if lm is None:
+            return None
+        with _LANDMARKER_LOCK:
+            res = lm.detect(mp_img)
 
         if not res.face_landmarks:
             return None
@@ -210,17 +258,22 @@ def compute_person_and_hair_masks(
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray | None]:
     """MediaPipe selfie_multiclass segmentasyonu ile ten maskesi, saç maskesi ve ortalama saç rengini döner."""
     h, w = image_rgb.shape[:2]
-    mp_img = mp.Image(image_format=mp.ImageFormat.SRGB, data=image_rgb)
-    if segmenter is not None:
-        res = segmenter.segment(mp_img)
+    seg = segmenter or _get_segmenter()
+    if seg is None:
+        return np.ones((h, w), dtype=np.float32), np.zeros((h, w), dtype=np.float32), None
+
+    # Model zaten 256x256 çalıştığı için 512 px kopya vererek kopya/morfoloji süresini hızlandır
+    if max(h, w) > 512:
+        scale = 512.0 / float(max(h, w))
+        sw, sh = max(1, int(round(w * scale))), max(1, int(round(h * scale)))
+        seg_rgb = cv2.resize(image_rgb, (sw, sh), interpolation=cv2.INTER_AREA)
     else:
-        with mp_vision.ImageSegmenter.create_from_options(
-            mp_vision.ImageSegmenterOptions(
-                base_options=mp_python.BaseOptions(model_asset_path=str(DEFAULT_SEGMENTER_MODEL)),
-                output_category_mask=True,
-            )
-        ) as seg:
-            res = seg.segment(mp_img)
+        sw, sh = w, h
+        seg_rgb = image_rgb
+
+    mp_img = mp.Image(image_format=mp.ImageFormat.SRGB, data=seg_rgb)
+    with _SEGMENTER_LOCK:
+        res = seg.segment(mp_img)
 
     cat = np.squeeze(res.category_mask.numpy_view())
     # Kategoriler: 0=arka plan, 1=saç, 2=vücut teni, 3=yüz teni, 4=kıyafet, 5=diğer
@@ -233,30 +286,34 @@ def compute_person_and_hair_masks(
     hair_color: np.ndarray | None = None
     hair_cat = cat == 1
     if np.count_nonzero(hair_cat) >= 150:
-        # Göz kamaştırıcı parlama/gölge uçlarını kırmak için medyan saç rengi
-        if hair_cat.shape != (h, w):
-            hair_resized = cv2.resize(hair, (w, h), interpolation=cv2.INTER_NEAREST) > 127
-            hair_color = np.median(image_rgb[hair_resized], axis=0).astype(np.float32)
+        if hair_cat.shape != (sh, sw):
+            hair_resized = cv2.resize(hair, (sw, sh), interpolation=cv2.INTER_NEAREST) > 127
+            hair_color = np.median(seg_rgb[hair_resized], axis=0).astype(np.float32)
         else:
-            hair_color = np.median(image_rgb[hair_cat], axis=0).astype(np.float32)
+            hair_color = np.median(seg_rgb[hair_cat], axis=0).astype(np.float32)
 
-    if person.shape[:2] != (h, w):
-        person = cv2.resize(person, (w, h), interpolation=cv2.INTER_NEAREST)
-        hair = cv2.resize(hair, (w, h), interpolation=cv2.INTER_NEAREST)
+    if person.shape[:2] != (sh, sw):
+        person = cv2.resize(person, (sw, sh), interpolation=cv2.INTER_NEAREST)
+        hair = cv2.resize(hair, (sw, sh), interpolation=cv2.INTER_NEAREST)
 
     if erode_px > 0:
-        kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (erode_px * 2 + 1, erode_px * 2 + 1))
+        er_s = max(1, int(round(erode_px * (max(sh, sw) / float(max(h, w))))))
+        kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (er_s * 2 + 1, er_s * 2 + 1))
         person = cv2.erode(person, kernel, iterations=1)
-        # Kıyafet (yaka) ve arka plan sınırından 5 px daha geri çek ki yaka kenarı boyna taşmasın
+        # Kıyafet (yaka) ve arka plan sınırından geri çek ki yaka kenarı boyna taşmasın
         non_bg_clothes = ((cat != 0) & (cat != 4) & (cat != 5)).astype(np.uint8) * 255
-        if non_bg_clothes.shape[:2] != (h, w):
-            non_bg_clothes = cv2.resize(non_bg_clothes, (w, h), interpolation=cv2.INTER_NEAREST)
-        k_collar = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (11, 11))
+        if non_bg_clothes.shape[:2] != (sh, sw):
+            non_bg_clothes = cv2.resize(non_bg_clothes, (sw, sh), interpolation=cv2.INTER_NEAREST)
+        k_size = max(5, er_s * 2 + 3)
+        k_collar = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k_size, k_size))
         non_bg_clothes = cv2.erode(non_bg_clothes, k_collar, iterations=1)
         person = cv2.bitwise_and(person, non_bg_clothes)
 
-    person_f = cv2.GaussianBlur(person.astype(np.float32) / 255.0, (7, 7), 0)
-    hair_f = cv2.GaussianBlur(hair.astype(np.float32) / 255.0, (7, 7), 0)
+    person_f = cv2.GaussianBlur(person.astype(np.float32) / 255.0, (5, 5), 0)
+    hair_f = cv2.GaussianBlur(hair.astype(np.float32) / 255.0, (5, 5), 0)
+    if (sh, sw) != (h, w):
+        person_f = cv2.resize(person_f, (w, h), interpolation=cv2.INTER_LINEAR)
+        hair_f = cv2.resize(hair_f, (w, h), interpolation=cv2.INTER_LINEAR)
     return person_f, hair_f, hair_color
 
 
@@ -305,6 +362,7 @@ def _sample_view_colors_and_weights(
     nrm: np.ndarray,
     rc_scene: o3d.t.geometry.RaycastingScene,
     front_center_boost: float = 4.0,
+    eyeball_mask: np.ndarray | None = None,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Tek bir görünümü UV texel'lerine izdüşürür, görünürlük/maske/açı ağırlığını döner."""
     h, w = view.image_rgb.shape[:2]
@@ -358,28 +416,39 @@ def _sample_view_colors_and_weights(
 
     if view.person_mask is not None:
         m_vis = _bilinear_sample(view.person_mask, u_vis, v_vis, cv2.BORDER_CONSTANT, 0.0)
-        m_vis = np.clip(m_vis, 0.0, 1.0)
-        # Yüz, yanak, faul ve kulakları (y < 0.054 ve z > -0.065) koru; sadece alın üstü ve baş arkası saçlarını maskele
+        # Segmentasyon/yaka sınırındaki bulanık arka plan ve tişört taşmalarını temiz kes
+        m_vis = np.clip((m_vis - 0.30) / 0.55, 0.0, 1.0)
         pv_all = pos[vis_idx]
+        hairline_curve = 0.072 - 1.15 * (pv_all[:, 0] ** 2) - 0.16 * np.clip(0.010 - pv_all[:, 2], 0.0, 0.08)
         face_core = (
-            (pv_all[:, 1] > -0.105)
-            & (pv_all[:, 1] < 0.054)
-            & (pv_all[:, 2] > -0.065)
+            (pv_all[:, 1] > -0.108)
+            & (pv_all[:, 1] < hairline_curve)
+            & (pv_all[:, 2] > -0.062)
         )
         if view.hair_mask is not None:
             h_vis = _bilinear_sample(view.hair_mask, u_vis, v_vis, cv2.BORDER_CONSTANT, 0.0)
-            # Çekirdek içindeki kaş/sakalı geri ekle, dışarıda saçları tamamen bastır
+            # Çekirdek içindeki kaş/sakal/faulü koru, üst saç sınırında yumuşak azalt
             m_vis = np.where(face_core, np.maximum(m_vis, np.clip(m_vis + h_vis, 0.0, 1.0)), m_vis * (1.0 - np.clip(h_vis, 0.0, 1.0)))
         w_vis *= m_vis
 
-    # Alt boyun / yaka çizgisini (-0.132 m altı) tamamen sıfırla ki tişört yakası boyna sızmasın
-    w_vis[pos[vis_idx, 1] < -0.132] = 0.0
+    # Alt boyun / yaka çizgisinde yumuşak sönümleme ve çene-altı teğet gölge bastırma
+    pv_neck = pos[vis_idx]
+    neck_fade = np.clip((pv_neck[:, 1] - (-0.126)) / 0.022, 0.0, 1.0)
+    grazing_chin = np.where(
+        pv_neck[:, 1] < -0.082,
+        np.clip((ndotv[vis_idx] - 0.06) / 0.16, 0.0, 1.0),
+        1.0,
+    )
+    w_vis *= neck_fade * grazing_chin
 
-    # Ön görünüm için yüz merkezinde (göz, kaş, burun önü, dudak) öncelik artır
+    # Ön görünüm için yüz merkezinde (göz, kaş, burun önü, dudak) öncelik artır;
+    # göz küreleri yalnızca ön görünümden alınır (yan açılarda çift kenar oluşmasın).
     if view.is_front:
         pv = pos[vis_idx]
         center_mask = (np.abs(pv[:, 0]) < 0.055) & (pv[:, 1] > -0.065) & (pv[:, 1] < 0.060) & (pv[:, 2] > 0.020)
         w_vis = np.where(center_mask, w_vis * front_center_boost, w_vis)
+    elif eyeball_mask is not None:
+        w_vis[eyeball_mask[vis_idx]] = 0.0
 
     colors[vis_idx] = sampled_rgb.astype(np.float32)
     weights[vis_idx] = w_vis.astype(np.float32)
@@ -478,8 +547,9 @@ def _laplacian_pyramid_blend(
         acc = np.zeros_like(lp_imgs[0][lvl])
         inv_n = 1.0 / float(len(images))
         has_w = w_sum_lvl > 1e-5
+        inv_w = np.where(has_w, 1.0 / np.maximum(w_sum_lvl, 1e-5), 0.0).astype(np.float32)
         for v_i in range(len(images)):
-            nw_lvl = np.where(has_w, gp_weights[v_i][lvl] / np.clip(w_sum_lvl, 1e-5, None), inv_n)
+            nw_lvl = np.where(has_w, gp_weights[v_i][lvl] * inv_w, inv_n)
             acc += lp_imgs[v_i][lvl] * nw_lvl[:, :, None]
         lap_blend.append(acc)
 
@@ -494,23 +564,29 @@ def _inpaint_unseen(
     known_mask: np.ndarray,
     target_mask: np.ndarray,
 ) -> np.ndarray:
-    """Bilinmeyen pikselleri (ör. çene altı, yaka) komşu doku renkleriyle çok ölçekli akıcı doldurur."""
-    out = img.copy()
-    valid = known_mask.copy()
-    # Piramit küçült-büyüt (pull-push) ile büyük boşlukları dikişsiz doldur (sıfır yamalı blob)
-    work = out.copy()
-    work[~valid] = 0.0
-    m = valid.astype(np.float32)
+    """Bilinmeyen pikselleri (ör. çene altı, yaka) yerel komşu dokudan hızlı pull-push ile doldurur."""
+    h, w = img.shape[:2]
+    work_full = img.copy()
+    work_full[~known_mask] = 0.0
+    m_full = known_mask.astype(np.float32)
+
+    # Boşluk doldurma düşük frekanslı olduğu için >=1024 px haritalarda yarı çözünürlükte çalış (hız x4, sıfır leke)
+    ds = (h >= 1024)
+    if ds:
+        work = cv2.pyrDown(work_full)
+        m = cv2.pyrDown(m_full)
+        levels = 5
+    else:
+        work = work_full
+        m = m_full
+        levels = 5
 
     pyr_c = [work]
     pyr_m = [m]
-    for _ in range(7):
-        c_down = cv2.pyrDown(pyr_c[-1])
-        m_down = cv2.pyrDown(pyr_m[-1])
-        pyr_c.append(c_down)
-        pyr_m.append(m_down)
+    for _ in range(levels):
+        pyr_c.append(cv2.pyrDown(pyr_c[-1]))
+        pyr_m.append(cv2.pyrDown(pyr_m[-1]))
 
-    # En kaba seviyede bilinen rengi yay
     coarse_m = pyr_m[-1] > 1e-4
     coarse_c = np.zeros_like(pyr_c[-1])
     if np.any(coarse_m):
@@ -525,42 +601,65 @@ def _inpaint_unseen(
         up = cv2.pyrUp(cur, dstsize=(pyr_c[lvl].shape[1], pyr_c[lvl].shape[0]))
         ml = pyr_m[lvl]
         has = ml > 1e-3
-        # Sadece güvenilir bilinen piksellerde orijinali koru, sınırda yumuşak harmanla
         alpha = np.clip(ml, 0.0, 1.0)[:, :, None]
         known_val = np.where(has[:, :, None], pyr_c[lvl] / np.clip(ml[:, :, None], 1e-3, None), up)
         cur = known_val * alpha + up * (1.0 - alpha)
 
-    fill_sel = target_mask & (~valid)
+    if ds:
+        cur = cv2.pyrUp(cur, dstsize=(w, h))
+
+    out = img.copy()
+    fill_sel = target_mask & (~known_mask)
     out[fill_sel] = cur[fill_sel]
     return out
 
 
 def _compute_smooth_scalp_weights(pos: np.ndarray) -> np.ndarray:
-    """Kulakları, faulleri ve yüzü koruyarak pürüzsüz, yuvarlak hatlı 3-numara saçlı deri ağırlığı [0, 1] üretir."""
+    """3D uzayda UV dikişsiz, kulak arkasında boşluk/zikzak bırakmayan pürüzsüz saçlı deri ağırlığı [0, 1] üretir."""
     x = pos[:, 0]
     y = pos[:, 1]
     z = pos[:, 2]
 
-    # Alın üstü + şakaklarda faullere inmeden doğal kavisli saç çizgisi
-    hairline_y = 0.080 - 1.2 * (x ** 2) - 0.18 * np.clip(0.010 - z, 0.0, 0.08)
-    top_t = np.clip((y - hairline_y) / 0.018 + 0.5, 0.0, 1.0)
+    # Alın üstü + şakaklarda face_core eğrisiyle birebir hizalı doğal saç çizgisi
+    hairline_y = 0.072 - 1.15 * (x ** 2) - 0.16 * np.clip(0.010 - z, 0.0, 0.08)
+    top_t = np.clip((y - hairline_y) / 0.028 + 0.5, 0.0, 1.0)
 
-    # Kafa arkası (kulak arkası -> ense üstü): z = -0.074 arkasından başlar, faul/kulak önüne girmez
-    back_z_thresh = -0.074 - 0.15 * np.clip(-0.02 - y, 0.0, 0.08)
-    back_t = np.clip((back_z_thresh - z) / 0.024 + 0.5, 0.0, 1.0)
-    nape_t = np.clip((y - (-0.065)) / 0.024 + 0.5, 0.0, 1.0)
+    # Kafa arkası (kulak arkası -> ense): z = -0.058'den yumuşak başlar, kulak arkasında pembe boşluk bırakmaz
+    back_z_thresh = -0.058 - 0.10 * np.clip(-0.020 - y, 0.0, 0.070)
+    back_t = np.clip((back_z_thresh - z) / 0.026 + 0.5, 0.0, 1.0)
+    nape_line = -0.070 + 0.16 * np.clip(0.065 - np.abs(x), 0.0, 0.065)
+    nape_t = np.clip((y - nape_line) / 0.036 + 0.5, 0.0, 1.0)
     back_weight = back_t * nape_t
 
     scalp_w = np.maximum(top_t, back_weight)
 
-    # Kulakları ve kulak önü faul bölgesini 3D elipsoidle saç bölgesinden koru
-    ear_dx = (np.abs(x) - 0.080) / 0.024
-    ear_dy = (y - 0.002) / 0.046
-    ear_dz = (z - (-0.052)) / 0.044
+    # Asimetrik kulak kepçesi koruması: kulağın önünü/kendisini korur, kulak arkasını (z < -0.048) dar tutar
+    ear_dx = (np.abs(x) - 0.080) / 0.022
+    ear_dy = (y - 0.000) / 0.040
+    z_rel = z - (-0.048)
+    ear_dz = z_rel / np.where(z_rel >= 0.0, 0.030, 0.016)
     ear_dist2 = ear_dx ** 2 + ear_dy ** 2 + ear_dz ** 2
-    ear_mask = np.clip((ear_dist2 - 0.90) / 0.55, 0.0, 1.0)
-    scalp_w = scalp_w * np.where(ear_dist2 < 1.5, ear_mask, 1.0)
+    ear_mask = np.clip((ear_dist2 - 0.90) / 0.60, 0.0, 1.0)
+    scalp_w = scalp_w * np.where(ear_dist2 < 1.6, ear_mask, 1.0)
     return np.clip(scalp_w, 0.0, 1.0).astype(np.float32)
+
+
+def _synthesize_scalp_texture(pos: np.ndarray, base_color: np.ndarray) -> np.ndarray:
+    """3D kafa koordinatları üzerinden tepe kutbu çizgisiz, doğal gölgeli kısa saç (buzzcut) dokusu üretir."""
+    x = pos[:, 0]
+    y = pos[:, 1]
+    z = pos[:, 2]
+
+    # Üst tepe aydınlık, ense altı hafif ortam gölgeli (ambient occlusion)
+    crown_shade = np.clip(0.87 + 0.18 * ((y - (-0.06)) / 0.20), 0.85, 1.06)
+    # Tepe kutbunda çizgi toplamayan 3D uzaysal mikro doku (farklı eksenli çoklu frekanslar)
+    grain = (
+        0.45 * np.sin(x * 380.0 + z * 210.0 + 0.5 * np.sin(y * 190.0))
+        + 0.35 * np.cos(z * 430.0 - x * 260.0 + 0.4 * np.cos(y * 230.0))
+        + 0.20 * np.sin((x - z) * 610.0 + y * 520.0)
+    )
+    mod = crown_shade * (1.0 + 0.032 * grain)
+    return np.clip(base_color[None, :] * mod[:, None] + 1.5 * grain[:, None], 0.0, 255.0).astype(np.float32)
 
 
 def _fill_unseen_and_dilate(
@@ -573,43 +672,361 @@ def _fill_unseen_and_dilate(
     buzzcut_scalp: bool = True,
     dilate_px: int = 8,
 ) -> np.ndarray:
-    """Görülmeyen alanları pull-push ile doldurur, (varsa) saçlı deriyi 3-numara tonlar ve 8 px genişletir."""
-    out = tex.copy()
+    """Görülmeyen alanları temiz kenarla doldurur, boyun/çene-altı dikişini eşitler, saçlı deriyi gölgeler ve 8 px genişletir."""
+    # Görünürlük/yaka/boğaz sınırındaki karanlık kenar saçaklarını temizle (boyun/boğazda 2 px erezyon)
+    clean_face = (cv2.erode(seen_mask.astype(np.uint8), np.ones((3, 3), dtype=np.uint8), iterations=1) > 0) & uv_island_mask
+    clean_neck = (cv2.erode(seen_mask.astype(np.uint8), np.ones((5, 5), dtype=np.uint8), iterations=1) > 0) & uv_island_mask
+    is_lower_tex = pos[:, 1] < -0.085
+    clean_known = clean_face.copy()
+    clean_known[rc.py[is_lower_tex], rc.px[is_lower_tex]] = clean_neck[rc.py[is_lower_tex], rc.px[is_lower_tex]]
+    if np.count_nonzero(clean_known) < 1000:
+        clean_known = seen_mask & uv_island_mask
 
-    # Önce tüm görülmeyen ten/çene-altı/boyun/kulak bölgelerini komşu dokudan pull-push ile akıcı doldur
-    out = _inpaint_unseen(out, known_mask=seen_mask, target_mask=uv_island_mask)
+    out = _inpaint_unseen(tex, known_mask=clean_known, target_mask=uv_island_mask)
+
+    # Alt boyun rengini doğrudan üst boyun/yan boyun teninden örnekle (çene/yanaktan çekmesin)
+    seen_texels = clean_known[rc.py, rc.px]
+    neck_skin_sel = seen_texels & (pos[:, 1] > -0.118) & (pos[:, 1] < -0.078)
+    if np.count_nonzero(neck_skin_sel) < 250:
+        neck_skin_sel = seen_texels & (pos[:, 1] > -0.118) & (pos[:, 1] < -0.050)
+    if np.count_nonzero(neck_skin_sel) > 200:
+        neck_samples = out[rc.py[neck_skin_sel], rc.px[neck_skin_sel]]
+        lum = 0.299 * neck_samples[:, 0] + 0.587 * neck_samples[:, 1] + 0.114 * neck_samples[:, 2]
+        med_lum = float(np.median(lum))
+        bright_skin = neck_samples[lum >= 0.65 * med_lum]
+        neck_skin_color = np.median(bright_skin if len(bright_skin) > 80 else neck_samples, axis=0).astype(np.float32)
+    else:
+        face_sel = seen_texels & (pos[:, 1] > -0.05) & (pos[:, 1] < 0.06)
+        if np.any(face_sel):
+            neck_skin_color = np.median(out[rc.py[face_sel], rc.px[face_sel]], axis=0).astype(np.float32)
+        else:
+            neck_skin_color = np.array([195.0, 155.0, 135.0], dtype=np.float32)
+
+    # Mesafe dönüşümü (yarı çözünürlükte güvenli hesapla): alt boyun V-dikişini iki taraftan aynı tona kavuştur
+    h_uv, w_uv = tex.shape[:2]
+    if h_uv >= 1024:
+        known_ds = cv2.resize(clean_known.astype(np.uint8), (w_uv // 2, h_uv // 2), interpolation=cv2.INTER_NEAREST)
+        dist_ds = np.minimum(cv2.distanceTransform((known_ds == 0).astype(np.uint8), cv2.DIST_L2, 3), 200.0)
+        dist_full = cv2.resize(dist_ds, (w_uv, h_uv), interpolation=cv2.INTER_LINEAR) * 2.0
+    else:
+        dist_full = np.minimum(cv2.distanceTransform((~clean_known).astype(np.uint8), cv2.DIST_L2, 3), 400.0)
+
+    # Çene altındaki sakal/gölgeyi bozmamak için ortak boyun tonu geçişini yalnız alt boyunda (-0.112 altı) başlat
+    unseen_tex = ~clean_known[rc.py, rc.px]
+    below_jaw = unseen_tex & (pos[:, 1] < -0.112)
+    if np.any(below_jaw):
+        d_px = dist_full[rc.py[below_jaw], rc.px[below_jaw]]
+        y_fade = np.clip((-0.112 - pos[below_jaw, 1]) / 0.024, 0.0, 1.0)
+        d_fade = np.clip((d_px - 8.0) / 26.0, 0.0, 1.0)
+        blend_t = np.clip(np.maximum(y_fade * 0.90, d_fade) * (0.25 + 0.75 * y_fade), 0.0, 1.0)[:, None]
+        cur_col = out[rc.py[below_jaw], rc.px[below_jaw]]
+        out[rc.py[below_jaw], rc.px[below_jaw]] = cur_col * (1.0 - blend_t) + neck_skin_color[None, :] * blend_t
 
     if buzzcut_scalp:
         if hair_color_rgb is not None:
             scalp_color = hair_color_rgb.astype(np.float32)
         else:
-            scalp_sel = seen_mask[rc.py, rc.px] & ((pos[:, 1] > 0.075) | (pos[:, 2] < -0.05))
+            scalp_sel = seen_texels & ((pos[:, 1] > 0.075) | (pos[:, 2] < -0.05))
             if np.count_nonzero(scalp_sel) > 200:
                 scalp_color = np.median(out[rc.py[scalp_sel], rc.px[scalp_sel]], axis=0)
             else:
                 scalp_color = np.array([62.0, 48.0, 40.0], dtype=np.float32)
 
-        scalp_w_texels = _compute_smooth_scalp_weights(pos)
-        scalp_img = np.zeros(tex.shape[:2], dtype=np.float32)
-        scalp_img[rc.py, rc.px] = scalp_w_texels
-        # UV uzayında ek yumuşatma (4 adalı haritada yüz tek parça olduğu için dikişten kesilmez)
-        scalp_alpha = cv2.GaussianBlur(scalp_img, (25, 25), 0) * uv_island_mask.astype(np.float32)
-        out = out * (1.0 - scalp_alpha[:, :, None]) + scalp_color[None, None, :] * scalp_alpha[:, :, None]
+        # 3D uzayda sürekli ağırlığı doğrudan kullan (2D UV bulanıklaştırma dikişte zikzak üretmez)
+        a_tex = _compute_smooth_scalp_weights(pos)
+        scalp_rgb_tex = _synthesize_scalp_texture(pos, scalp_color)
+        base_tex = out[rc.py, rc.px]
+        out[rc.py, rc.px] = base_tex * (1.0 - a_tex[:, None]) + scalp_rgb_tex * a_tex[:, None]
 
-    # UV adası dışını komşu ada kenar rengiyle 8 px genişlet (dilation)
+    # UV adası dışını komşu ada kenar rengiyle 8 px genişlet, kalan boşlukları sıcak ten tonuyla doldur
+    out_u8 = np.clip(out, 0, 255).astype(np.uint8)
+    out_u8[~uv_island_mask] = 0
     filled = uv_island_mask.copy()
     kernel = np.ones((3, 3), dtype=np.uint8)
     for _ in range(dilate_px):
-        dil = cv2.dilate(filled.astype(np.uint8), kernel, iterations=1) > 0
-        ring = dil & (~filled)
+        dil_u8 = cv2.dilate(out_u8, kernel, iterations=1)
+        dil_mask = cv2.dilate(filled.astype(np.uint8), kernel, iterations=1) > 0
+        ring = dil_mask & (~filled)
         if not np.any(ring):
             break
-        nbr = cv2.blur(out * filled[:, :, None], (3, 3))
-        cnt = cv2.blur(filled.astype(np.float32), (3, 3))
-        out[ring] = nbr[ring] / np.clip(cnt[ring, None], 1e-6, None)
-        filled = dil
+        out_u8[ring] = dil_u8[ring]
+        filled = dil_mask
 
-    return np.clip(out, 0, 255).astype(np.uint8)
+    out_u8[~filled] = np.clip(neck_skin_color, 0, 255).astype(np.uint8)
+    return out_u8
+
+
+def _cuda_pyr_kernel(channels: int, device: object) -> object:
+    k1 = _torch.tensor([1.0, 4.0, 6.0, 4.0, 1.0], device=device, dtype=_torch.float32) / 16.0
+    return (k1[:, None] * k1[None, :]).view(1, 1, 5, 5).expand(channels, 1, 5, 5).contiguous()
+
+
+def _cuda_pyr_down(x: object, k2: object) -> object:
+    return _F.conv2d(_F.pad(x, (2, 2, 2, 2), mode="reflect"), k2, stride=2, groups=x.shape[1])
+
+
+def _cuda_pyr_up(x: object, k2: object, out_h: int, out_w: int) -> object:
+    up = _torch.zeros((x.shape[0], x.shape[1], out_h, out_w), device=x.device, dtype=x.dtype)
+    up[:, :, ::2, ::2] = x[:, :, : (out_h + 1) // 2, : (out_w + 1) // 2]
+    return _F.conv2d(_F.pad(up, (2, 2, 2, 2), mode="reflect"), 4.0 * k2, groups=x.shape[1])
+
+
+def _cuda_grid_sample_1d(img_chw: object, u: object, v: object, border_mode: str) -> object:
+    _, c, h, w = img_chw.shape
+    gx = 2.0 * u / max(1, w - 1) - 1.0
+    gy = 2.0 * v / max(1, h - 1) - 1.0
+    grid = _torch.stack([gx, gy], dim=-1).view(1, 1, -1, 2)
+    sampled = _F.grid_sample(img_chw, grid, mode="bilinear", padding_mode=border_mode, align_corners=True)
+    return sampled.view(c, -1).T
+
+
+def _blend_multiview_cuda(
+    pos: np.ndarray,
+    nrm: np.ndarray,
+    rc: UVRasterCache,
+    rc_scene: o3d.t.geometry.RaycastingScene,
+    filtered_views: list[CameraView],
+    eyeball_mask: np.ndarray,
+    texture_size: int,
+    use_multiband: bool,
+    front_center_boost: float = 4.0,
+) -> tuple[np.ndarray, np.ndarray]:
+    """CUDA GPU üzerinde çok açılı örnekleme, pozlama eşitleme ve 5 seviyeli Laplace harmanlaması."""
+    dev = _torch.device("cuda")
+    with _torch.inference_mode():
+        pos_t = _torch.from_numpy(pos).to(dev, non_blocking=True)
+        nrm_t = _torch.from_numpy(nrm).to(dev, non_blocking=True)
+        eyeball_t = _torch.from_numpy(eyeball_mask).to(dev, non_blocking=True)
+        py_t = _torch.from_numpy(rc.py.astype(np.int64)).to(dev, non_blocking=True)
+        px_t = _torch.from_numpy(rc.px.astype(np.int64)).to(dev, non_blocking=True)
+        n_tex = pos_t.shape[0]
+
+        hairline_curve_t = 0.072 - 1.15 * (pos_t[:, 0] ** 2) - 0.16 * _torch.clamp(0.010 - pos_t[:, 2], 0.0, 0.08)
+        face_core_all = (
+            (pos_t[:, 1] > -0.108)
+            & (pos_t[:, 1] < hairline_curve_t)
+            & (pos_t[:, 2] > -0.062)
+        )
+        neck_fade_all = _torch.clamp((pos_t[:, 1] - (-0.126)) / 0.022, 0.0, 1.0)
+        center_mask_all = (
+            (_torch.abs(pos_t[:, 0]) < 0.055)
+            & (pos_t[:, 1] > -0.065)
+            & (pos_t[:, 1] < 0.060)
+            & (pos_t[:, 2] > 0.020)
+        )
+
+        per_colors: list[object] = []
+        per_weights: list[object] = []
+
+        for view in filtered_views:
+            h, w = view.image_rgb.shape[:2]
+            c_v = _torch.zeros((n_tex, 3), device=dev, dtype=_torch.float32)
+            w_v = _torch.zeros((n_tex,), device=dev, dtype=_torch.float32)
+
+            R_t = _torch.from_numpy(view.R).to(dev)
+            t_t = _torch.from_numpy(view.t).to(dev)
+            cam_center = -(R_t.T @ t_t)
+            to_cam = cam_center[None, :] - pos_t
+            dist = _torch.linalg.norm(to_cam, dim=1)
+            dir_unit = to_cam / _torch.clamp(dist[:, None], min=1e-6)
+            ndotv = _torch.sum(nrm_t * dir_unit, dim=1)
+
+            p_cam = pos_t @ R_t.T + t_t[None, :]
+            z = p_cam[:, 2]
+            z_safe = _torch.clamp(z, min=1e-4)
+            u = float(view.f) * (p_cam[:, 0] / z_safe) + float(view.cx)
+            v_coord = float(view.f) * (p_cam[:, 1] / z_safe) + float(view.cy)
+
+            cand = (
+                (z > 0.05)
+                & (ndotv > 0.08)
+                & (u >= 1.0)
+                & (u < w - 2.0)
+                & (v_coord >= 1.0)
+                & (v_coord < h - 2.0)
+            )
+            if not view.is_front:
+                cand = cand & (~eyeball_t)
+
+            cand_idx = _torch.nonzero(cand, as_tuple=False).squeeze(1)
+            if cand_idx.numel() == 0:
+                per_colors.append(c_v)
+                per_weights.append(w_v)
+                continue
+
+            # Kişi maskesi varsa arka plan/saç ışınlarını Open3D raycast öncesi ele
+            pm_t = None
+            hm_t = None
+            if view.person_mask is not None:
+                pm_t = _torch.from_numpy(np.ascontiguousarray(view.person_mask, dtype=np.float32)).to(dev).view(1, 1, h, w)
+                if view.hair_mask is not None:
+                    hm_t = _torch.from_numpy(np.ascontiguousarray(view.hair_mask, dtype=np.float32)).to(dev).view(1, 1, h, w)
+                if hm_t is None:
+                    m_pre = _cuda_grid_sample_1d(pm_t, u[cand_idx], v_coord[cand_idx], "zeros").squeeze(1)
+                    keep = m_pre >= 0.30
+                    cand_idx = cand_idx[keep]
+                    if cand_idx.numel() == 0:
+                        per_colors.append(c_v)
+                        per_weights.append(w_v)
+                        continue
+
+            origins = (pos_t[cand_idx] + 0.0008 * nrm_t[cand_idx]).cpu().numpy()
+            dirs = dir_unit[cand_idx].cpu().numpy()
+            rays = np.concatenate([origins, dirs], axis=1).astype(np.float32)
+            ray_res = rc_scene.cast_rays(o3d.core.Tensor(rays))
+            t_hit = ray_res["t_hit"].numpy()
+            target_dist = dist[cand_idx].cpu().numpy()
+            visible_np = np.isinf(t_hit) | (t_hit >= (target_dist - 0.004))
+
+            vis_idx = cand_idx[_torch.from_numpy(visible_np).to(dev)]
+            if vis_idx.numel() == 0:
+                per_colors.append(c_v)
+                per_weights.append(w_v)
+                continue
+
+            u_vis = u[vis_idx]
+            v_vis = v_coord[vis_idx]
+
+            img_t = (
+                _torch.from_numpy(np.ascontiguousarray(view.image_rgb, dtype=np.float32))
+                .to(dev)
+                .permute(2, 0, 1)
+                .unsqueeze(0)
+            )
+            sampled_rgb = _cuda_grid_sample_1d(img_t, u_vis, v_vis, "border")
+            w_vis = _torch.pow(ndotv[vis_idx], 3.0)
+
+            if pm_t is not None:
+                m_vis = _cuda_grid_sample_1d(pm_t, u_vis, v_vis, "zeros").squeeze(1)
+                m_vis = _torch.clamp((m_vis - 0.30) / 0.55, 0.0, 1.0)
+                if hm_t is not None:
+                    h_vis = _cuda_grid_sample_1d(hm_t, u_vis, v_vis, "zeros").squeeze(1)
+                    fc = face_core_all[vis_idx]
+                    m_vis = _torch.where(
+                        fc,
+                        _torch.maximum(m_vis, _torch.clamp(m_vis + h_vis, 0.0, 1.0)),
+                        m_vis * (1.0 - _torch.clamp(h_vis, 0.0, 1.0)),
+                    )
+                w_vis = w_vis * m_vis
+
+            grazing_chin = _torch.where(
+                pos_t[vis_idx, 1] < -0.082,
+                _torch.clamp((ndotv[vis_idx] - 0.06) / 0.16, 0.0, 1.0),
+                1.0,
+            )
+            w_vis = w_vis * neck_fade_all[vis_idx] * grazing_chin
+
+            if view.is_front:
+                w_vis = _torch.where(center_mask_all[vis_idx], w_vis * front_center_boost, w_vis)
+
+            c_v[vis_idx] = sampled_rgb
+            w_v[vis_idx] = w_vis
+            per_colors.append(c_v)
+            per_weights.append(w_v)
+
+        front_indices = [i for i, vw in enumerate(filtered_views) if vw.is_front]
+        front_idx = front_indices[0] if front_indices else 0
+        if len(filtered_views) > 1:
+            ref_c = per_colors[front_idx]
+            ref_w = per_weights[front_idx]
+            for idx in range(len(per_colors)):
+                if idx == front_idx:
+                    continue
+                overlap = (ref_w > 0.05) & (per_weights[idx] > 0.05)
+                if int(_torch.count_nonzero(overlap).item()) < 500:
+                    continue
+                ref_mean = _torch.median(ref_c[overlap], dim=0).values
+                cur_mean = _torch.median(per_colors[idx][overlap], dim=0).values
+                gain = _torch.clamp(ref_mean / _torch.clamp(cur_mean, min=10.0, max=255.0), 0.72, 1.38)
+                per_colors[idx] = _torch.clamp(per_colors[idx] * gain[None, :], 0.0, 255.0)
+
+        w_sum_tex = _torch.zeros((n_tex,), device=dev, dtype=_torch.float32)
+        for w_v in per_weights:
+            w_sum_tex = w_sum_tex + w_v
+
+        total_w_img = _torch.zeros((texture_size, texture_size), device=dev, dtype=_torch.float32)
+        total_w_img[py_t, px_t] = w_sum_tex
+        seen_mask_t = total_w_img > 0.020
+        if int(_torch.count_nonzero(seen_mask_t).item()) < 1000:
+            seen_mask_t = total_w_img > 1e-4
+
+        if use_multiband and len(per_colors) > 1:
+            levels = 5
+            valid_tex = w_sum_tex > 1e-6
+            inv_w_tex = _torch.where(valid_tex, 1.0 / _torch.clamp(w_sum_tex, min=1e-6), 0.0)
+            fallback_tex = _torch.zeros((n_tex, 3), device=dev, dtype=_torch.float32)
+            for c_v, w_v in zip(per_colors, per_weights):
+                fallback_tex = fallback_tex + c_v * (w_v * inv_w_tex)[:, None]
+            if bool(_torch.any(valid_tex).item()):
+                mean_color = _torch.median(fallback_tex[valid_tex], dim=0).values
+            else:
+                mean_color = _torch.tensor([205.0, 165.0, 145.0], device=dev, dtype=_torch.float32)
+            fallback_img = mean_color.view(1, 3, 1, 1).expand(1, 3, texture_size, texture_size).clone()
+            fallback_img[0, :, py_t[valid_tex], px_t[valid_tex]] = fallback_tex[valid_tex].T
+
+            k3 = _cuda_pyr_kernel(3, dev)
+            k1 = _cuda_pyr_kernel(1, dev)
+
+            # Pass 1: her seviyedeki ağırlık toplamını ve normalize ağırlık piramitlerini hesapla
+            gp_weights: list[list[object]] = []
+            w_sum_lvls: list[object] = []
+            for w_v in per_weights:
+                nw_img = _torch.zeros((1, 1, texture_size, texture_size), device=dev, dtype=_torch.float32)
+                nw_img[0, 0, py_t, px_t] = w_v * inv_w_tex
+                gp = [nw_img]
+                cur = nw_img
+                for _ in range(levels - 1):
+                    cur = _cuda_pyr_down(cur, k1)
+                    gp.append(cur)
+                gp_weights.append(gp)
+
+            for lvl in range(levels):
+                ws = _torch.zeros_like(gp_weights[0][lvl])
+                for v_i in range(len(per_weights)):
+                    ws = ws + gp_weights[v_i][lvl]
+                w_sum_lvls.append(ws)
+
+            # Pass 2: her görünümü tek tek piramide açıp seviyelere ekle (düşük VRAM)
+            lap_blend = [_torch.zeros((1, 3, ws.shape[2], ws.shape[3]), device=dev, dtype=_torch.float32) for ws in w_sum_lvls]
+            inv_n = 1.0 / float(len(per_colors))
+            inv_w_lvls = [
+                _torch.where(ws > 1e-5, 1.0 / _torch.clamp(ws, min=1e-5), 0.0)
+                for ws in w_sum_lvls
+            ]
+            has_w_lvls = [ws > 1e-5 for ws in w_sum_lvls]
+
+            for v_i, (c_v, w_v) in enumerate(zip(per_colors, per_weights)):
+                img_t = fallback_img.clone()
+                m_v = w_v > 1e-4
+                img_t[0, :, py_t[m_v], px_t[m_v]] = c_v[m_v].T
+                gp_img = [img_t]
+                cur = img_t
+                for _ in range(levels - 1):
+                    cur = _cuda_pyr_down(cur, k3)
+                    gp_img.append(cur)
+                for lvl in range(levels):
+                    if lvl < levels - 1:
+                        up = _cuda_pyr_up(gp_img[lvl + 1], k3, gp_img[lvl].shape[2], gp_img[lvl].shape[3])
+                        lp_lvl = gp_img[lvl] - up
+                    else:
+                        lp_lvl = gp_img[lvl]
+                    nw_lvl = _torch.where(has_w_lvls[lvl], gp_weights[v_i][lvl] * inv_w_lvls[lvl], inv_n)
+                    lap_blend[lvl] = lap_blend[lvl] + lp_lvl * nw_lvl
+
+            out_t = lap_blend[-1]
+            for lvl in range(levels - 2, -1, -1):
+                out_t = _cuda_pyr_up(out_t, k3, lap_blend[lvl].shape[2], lap_blend[lvl].shape[3]) + lap_blend[lvl]
+            blended_t = _torch.clamp(out_t[0].permute(1, 2, 0), 0.0, 255.0)
+        else:
+            blended_t = _torch.zeros((texture_size, texture_size, 3), device=dev, dtype=_torch.float32)
+            num_tex = _torch.zeros((n_tex, 3), device=dev, dtype=_torch.float32)
+            for c_v, w_v in zip(per_colors, per_weights):
+                num_tex = num_tex + c_v * w_v[:, None]
+            valid_tex = w_sum_tex > 1e-4
+            num_tex[valid_tex] = num_tex[valid_tex] / w_sum_tex[valid_tex, None]
+            blended_t[py_t, px_t] = num_tex
+
+        return blended_t.cpu().numpy(), seen_mask_t.cpu().numpy()
 
 
 def blend_multiview_texture(
@@ -637,56 +1054,69 @@ def blend_multiview_texture(
         filtered_views = views
 
     pos, nrm = sample_texel_geometry(vertices_5023, tpl, rc)
+    eyeball_mask = tpl.vmapping[tpl.uv_faces[rc.tri_idx, 0]] >= 3931
     rc_scene = _build_raycasting_scene(vertices_5023, tpl.base_faces)
 
-    # Eksik kişi maskelerini oluştur
-    need_seg = any(v.person_mask is None for v in filtered_views)
-    if need_seg and DEFAULT_SEGMENTER_MODEL.exists():
-        with mp_vision.ImageSegmenter.create_from_options(
-            mp_vision.ImageSegmenterOptions(
-                base_options=mp_python.BaseOptions(model_asset_path=str(DEFAULT_SEGMENTER_MODEL)),
-                output_category_mask=True,
-            )
-        ) as seg:
-            for v in filtered_views:
-                if v.person_mask is None:
-                    v.person_mask, v.hair_mask, v.hair_color_rgb = compute_person_and_hair_masks(
-                        v.image_rgb, segmenter=seg, exclude_hair_from_skin=buzzcut_scalp
-                    )
+    # Eksik kişi maskelerini oluştur (önbellekteki segmenter singleton'ını kullan)
+    seg = _get_segmenter()
+    if seg is not None:
+        for v in filtered_views:
+            if v.person_mask is None:
+                v.person_mask, v.hair_mask, v.hair_color_rgb = compute_person_and_hair_masks(
+                    v.image_rgb, segmenter=seg, exclude_hair_from_skin=buzzcut_scalp
+                )
 
     per_view_colors: list[np.ndarray] = []
     per_view_weights: list[np.ndarray] = []
-    for v in filtered_views:
-        c, w = _sample_view_colors_and_weights(v, pos, nrm, rc_scene)
-        per_view_colors.append(c)
-        per_view_weights.append(w)
-
-    front_indices = [i for i, v in enumerate(filtered_views) if v.is_front]
-    front_idx = front_indices[0] if front_indices else 0
-    if len(filtered_views) > 1:
-        per_view_colors = _match_exposure_to_front(per_view_colors, per_view_weights, front_idx)
-
-    # Texel listelerini (H, W) UV görüntülerine yerleştir
-    uv_imgs: list[np.ndarray] = []
-    uv_weights: list[np.ndarray] = []
-    for c, w in zip(per_view_colors, per_view_weights):
-        img = np.zeros((texture_size, texture_size, 3), dtype=np.float32)
-        w_img = np.zeros((texture_size, texture_size), dtype=np.float32)
-        img[rc.py, rc.px] = c
-        w_img[rc.py, rc.px] = w
-        uv_imgs.append(img)
-        uv_weights.append(w_img)
-
-    total_w = np.sum(uv_weights, axis=0)
-    seen_mask = total_w > 1e-4
-
-    if use_multiband and len(uv_imgs) > 1:
-        blended = _laplacian_pyramid_blend(uv_imgs, uv_weights, levels=5)
+    if _HAS_CUDA and _torch is not None:
+        blended, seen_mask = _blend_multiview_cuda(
+            pos=pos,
+            nrm=nrm,
+            rc=rc,
+            rc_scene=rc_scene,
+            filtered_views=filtered_views,
+            eyeball_mask=eyeball_mask,
+            texture_size=texture_size,
+            use_multiband=use_multiband,
+        )
+        accel_mode = "cuda"
     else:
-        blended = np.zeros((texture_size, texture_size, 3), dtype=np.float32)
-        for img, w in zip(uv_imgs, uv_weights):
-            blended += img * w[:, :, None]
-        blended[seen_mask] /= total_w[seen_mask, None]
+        for v in filtered_views:
+            c_v, w_v = _sample_view_colors_and_weights(
+                v, pos, nrm, rc_scene, eyeball_mask=eyeball_mask
+            )
+            per_view_colors.append(c_v)
+            per_view_weights.append(w_v)
+
+        front_indices = [i for i, v in enumerate(filtered_views) if v.is_front]
+        front_idx = front_indices[0] if front_indices else 0
+        if len(filtered_views) > 1:
+            per_view_colors = _match_exposure_to_front(per_view_colors, per_view_weights, front_idx)
+
+        # Texel listelerini (H, W) UV görüntülerine yerleştir
+        uv_imgs: list[np.ndarray] = []
+        uv_weights: list[np.ndarray] = []
+        for c, w in zip(per_view_colors, per_view_weights):
+            img = np.zeros((texture_size, texture_size, 3), dtype=np.float32)
+            w_img = np.zeros((texture_size, texture_size), dtype=np.float32)
+            img[rc.py, rc.px] = c
+            w_img[rc.py, rc.px] = w
+            uv_imgs.append(img)
+            uv_weights.append(w_img)
+
+        total_w = np.sum(uv_weights, axis=0)
+        seen_mask = total_w > 0.020
+        if np.count_nonzero(seen_mask) < 1000:
+            seen_mask = total_w > 1e-4
+
+        if use_multiband and len(uv_imgs) > 1:
+            blended = _laplacian_pyramid_blend(uv_imgs, uv_weights, levels=5)
+        else:
+            blended = np.zeros((texture_size, texture_size, 3), dtype=np.float32)
+            for img, w in zip(uv_imgs, uv_weights):
+                blended += img * w[:, :, None]
+            blended[seen_mask] /= total_w[seen_mask, None]
+        accel_mode = "cpu"
 
     uv_island_mask = np.zeros((texture_size, texture_size), dtype=bool)
     uv_island_mask[rc.py, rc.px] = True
@@ -709,6 +1139,7 @@ def blend_multiview_texture(
         "views_used": [v.view_id for v in filtered_views],
         "reproj_errors_px": {v.view_id: round(v.reproj_error_px, 2) for v in filtered_views},
         "coverage_pct": round(100.0 * float(np.count_nonzero(seen_mask[rc.py, rc.px])) / len(rc.py), 1),
+        "accel": accel_mode,
     }
     return final_tex, stats
 
@@ -778,7 +1209,8 @@ def _camera_view_from_dict(view: View, img_rgb: np.ndarray, cam_dict: dict[str, 
         cy *= sy
 
     is_front = bool(cam_dict.get("is_front", view.slot == "front" or (view.yaw is not None and abs(view.yaw) < 15.0)))
-    view_id = str(cam_dict.get("view_id") or view.slot or f"view_{view.index}")
+    base_id = str(cam_dict.get("view_id") or view.slot or f"view_{view.index}")
+    view_id = f"{base_id}_f{view.index}" if view.kind == "frame" and f"#{view.index}" not in base_id else base_id
     return CameraView(
         view_id=view_id,
         image_rgb=img_rgb,
@@ -792,6 +1224,56 @@ def _camera_view_from_dict(view: View, img_rgb: np.ndarray, cam_dict: dict[str, 
     )
 
 
+def _select_video_frames_for_texture(photos: list[View], frames: list[View]) -> list[View]:
+    """Keskin fotoğrafları bulanıklaştırmamak ve hızı korumak için videodan yalnız eksik/uç yan kareleri seçer."""
+    if not frames:
+        return []
+    photo_slots = {v.slot for v in photos if v.slot}
+    chosen: list[View] = []
+    used_idx: set[int] = set()
+
+    def _sharpness(v: View) -> float:
+        return float((v.qc or {}).get("sharpness") or 0.0)
+
+    # Ön fotoğraf yoksa (yalnız video) yüzün önü için en keskin ön kareyi seç
+    if "front" not in photo_slots:
+        cand = [f for f in frames if f.yaw is not None and abs(f.yaw) < 15.0]
+        if cand:
+            best = max(cand, key=_sharpness)
+            chosen.append(best)
+            used_idx.add(best.index)
+
+    # Çapraz fotoğraf eksikse o tarafın 15-60° arasından en keskin kareyi al
+    if "right_45" not in photo_slots:
+        cand = [f for f in frames if f.yaw is not None and 15.0 <= f.yaw < 60.0]
+        if cand:
+            best = max(cand, key=_sharpness)
+            chosen.append(best)
+            used_idx.add(best.index)
+    if "left_45" not in photo_slots:
+        cand = [f for f in frames if f.yaw is not None and -60.0 < f.yaw <= -15.0]
+        if cand:
+            best = max(cand, key=_sharpness)
+            chosen.append(best)
+            used_idx.add(best.index)
+
+    # Kulak önü / yanak kenarı için her iki taraftan en dönük (|yaw| >= 48°) en keskin 1 kare (profil yoksa)
+    if "right_90" not in photo_slots:
+        cand = [f for f in frames if f.index not in used_idx and f.yaw is not None and f.yaw >= 48.0]
+        if cand:
+            best = max(cand, key=_sharpness)
+            chosen.append(best)
+            used_idx.add(best.index)
+    if "left_90" not in photo_slots:
+        cand = [f for f in frames if f.index not in used_idx and f.yaw is not None and f.yaw <= -48.0]
+        if cand:
+            best = max(cand, key=_sharpness)
+            chosen.append(best)
+            used_idx.add(best.index)
+
+    return chosen
+
+
 def bake_texture(views: list[View], geometry: Geometry, ctx: Context) -> Texture:
     """`runner.py` giriş noktası: `views` ve A'nın `geometry` çıktısından UV dokusu üretir."""
     if geometry.vertices is None:
@@ -800,14 +1282,16 @@ def bake_texture(views: list[View], geometry: Geometry, ctx: Context) -> Texture
     if vertices_5023.shape != (5023, 3):
         raise ValueError(f"Beklenen vertex boyutu (5023, 3), gelen: {vertices_5023.shape}")
 
-    tex_views_src = [
+    photo_views = [
         v for v in views
-        if v.image is not None
-        and (
-            (v.kind == "image" and ("texture" in v.roles or not v.roles))
-            or (v.kind == "frame" and (not ctx.safe_mode or ctx.allow_frames) and "texture" in v.roles)
-        )
+        if v.image is not None and v.kind == "image" and ("texture" in v.roles or not v.roles)
     ]
+    raw_frames = [
+        v for v in views
+        if v.image is not None and v.kind == "frame" and (not ctx.safe_mode or ctx.allow_frames) and "texture" in v.roles
+    ]
+    selected_frames = raw_frames if ctx.debug.get("all_video_frames") else _select_video_frames_for_texture(photo_views, raw_frames)
+    tex_views_src = photo_views + selected_frames
     if not tex_views_src:
         raise ValueError("Doku üretimi için uygun görüntü bulunamadı.")
 
@@ -820,65 +1304,39 @@ def bake_texture(views: list[View], geometry: Geometry, ctx: Context) -> Texture
     cam_views: list[CameraView] = []
     used_solvepnp = False
 
-    landmarker_ctx = (
-        mp_vision.FaceLandmarker.create_from_options(
-            mp_vision.FaceLandmarkerOptions(
-                base_options=mp_python.BaseOptions(model_asset_path=str(DEFAULT_LANDMARKER_MODEL)),
-                num_faces=1,
+    landmarker = _get_landmarker()
+    segmenter = _get_segmenter()
+
+    for v in tex_views_src:
+        img_rgb = _resize_rgb_if_needed(v.image, max_dim=1600)
+        h, w = img_rgb.shape[:2]
+
+        cam_dict = _match_geometry_camera(v, geometry.cameras)
+        cam_view = _camera_view_from_dict(v, img_rgb, cam_dict) if cam_dict is not None else None
+        if cam_view is None:
+            used_solvepnp = True
+            f35 = v.qc.get("f35") if isinstance(v.qc, dict) else None
+            f_px = estimate_focal_px(w, h, f35=f35)
+            view_id = f"{v.slot or 'frame'}_f{v.index}" if v.kind == "frame" else (v.slot or f"view_{v.index}")
+            cam_view = estimate_camera_solvepnp(
+                image_rgb=img_rgb,
+                vertices_5023=vertices_5023,
+                view_id=view_id,
+                f_px=f_px,
+                landmarker=landmarker,
+                landmarks_norm=v.landmarks,
             )
-        )
-        if DEFAULT_LANDMARKER_MODEL.exists()
-        else None
-    )
-    segmenter_ctx = (
-        mp_vision.ImageSegmenter.create_from_options(
-            mp_vision.ImageSegmenterOptions(
-                base_options=mp_python.BaseOptions(model_asset_path=str(DEFAULT_SEGMENTER_MODEL)),
-                output_category_mask=True,
-            )
-        )
-        if DEFAULT_SEGMENTER_MODEL.exists()
-        else None
-    )
-
-    try:
-        landmarker = landmarker_ctx.__enter__() if landmarker_ctx is not None else None
-        segmenter = segmenter_ctx.__enter__() if segmenter_ctx is not None else None
-
-        for v in tex_views_src:
-            img_rgb = _resize_rgb_if_needed(v.image, max_dim=1600)
-            h, w = img_rgb.shape[:2]
-
-            cam_dict = _match_geometry_camera(v, geometry.cameras)
-            cam_view = _camera_view_from_dict(v, img_rgb, cam_dict) if cam_dict is not None else None
             if cam_view is None:
-                used_solvepnp = True
-                f35 = v.qc.get("f35") if isinstance(v.qc, dict) else None
-                f_px = estimate_focal_px(w, h, f35=f35)
-                view_id = v.slot or f"view_{v.index}"
-                cam_view = estimate_camera_solvepnp(
-                    image_rgb=img_rgb,
-                    vertices_5023=vertices_5023,
-                    view_id=view_id,
-                    f_px=f_px,
-                    landmarker=landmarker,
-                    landmarks_norm=v.landmarks,
-                )
-                if cam_view is None:
-                    continue
-                if v.slot == "front" or (v.yaw is not None and abs(v.yaw) < 15.0):
-                    cam_view.is_front = True
+                continue
+            if v.slot == "front" or (v.yaw is not None and abs(v.yaw) < 15.0):
+                cam_view.is_front = True
 
-            if segmenter is not None:
-                cam_view.person_mask, cam_view.hair_mask, cam_view.hair_color_rgb = compute_person_and_hair_masks(
-                    img_rgb, segmenter=segmenter, exclude_hair_from_skin=buzzcut_scalp
-                )
-            cam_views.append(cam_view)
-    finally:
-        if segmenter_ctx is not None:
-            segmenter_ctx.__exit__(None, None, None)
-        if landmarker_ctx is not None:
-            landmarker_ctx.__exit__(None, None, None)
+        if segmenter is not None:
+            erode_px = 5 if v.kind == "frame" else 3
+            cam_view.person_mask, cam_view.hair_mask, cam_view.hair_color_rgb = compute_person_and_hair_masks(
+                img_rgb, segmenter=segmenter, erode_px=erode_px, exclude_hair_from_skin=buzzcut_scalp
+            )
+        cam_views.append(cam_view)
 
     if not cam_views:
         raise RuntimeError("Hiçbir görüntü için kamera/doku görünümü oluşturulamadı.")
