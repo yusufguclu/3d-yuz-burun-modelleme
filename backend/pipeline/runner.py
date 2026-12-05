@@ -109,6 +109,25 @@ def _public_view(v: View) -> dict:
     return d
 
 
+def _template_geometry(geometry: Geometry, ctx: Context) -> Geometry:
+    """Fit yoksa doku için assets/flame_base.obj köşelerini (5023) verir; kaynak "template" kalır.
+
+    Yalnız doku/dışa aktarma için: çapalar ve kameralar boş kalır (B kamerayı solvePnP ile bulur).
+    """
+    from .uv_cache import DEFAULT_BASE_OBJ, load_obj_geometry
+
+    if not DEFAULT_BASE_OBJ.exists():
+        return geometry
+    verts, faces = load_obj_geometry(DEFAULT_BASE_OBJ)
+    if verts.shape != (5023, 3):
+        ctx.debug["texture_template"] = f"flame_base.obj beklenmeyen boyut: {verts.shape}"
+        return geometry
+    geometry.vertices, geometry.faces = verts, faces
+    geometry.source = "template"
+    ctx.debug["texture_template"] = "fit yok: doku için şablon köşeleri kullanıldı"
+    return geometry
+
+
 def run(views: list[View], ctx: Context) -> dict:
     t_all = time.perf_counter()
     timer = StageTimer(ctx)
@@ -207,7 +226,11 @@ def run(views: list[View], ctx: Context) -> dict:
         # 4) Doku (B) --------------------------------------------------------
         with timer.stage("texture", "Doku oluşturulamadı; model dokusuz gösteriliyor."):
             if geometry.vertices is None:
-                ctx.debug["texture"] = "geometri yok (şablon): doku atlandı"
+                # Oturtma yok (torch/GPU yok ya da hata): şablon köşeleriyle yine de kişinin
+                # fotoğraflarından doku pişir. Şekil genel kalır, doku kişiye özgü olur.
+                geometry = _template_geometry(geometry, ctx)
+            if geometry.vertices is None:
+                ctx.debug["texture"] = "geometri yok (şablon OBJ da yok): doku atlandı"
             else:
                 from . import texture  # B
                 bake = getattr(texture, "bake_texture", None)
@@ -224,7 +247,8 @@ def run(views: list[View], ctx: Context) -> dict:
                 paths = export.export_textured_model(
                     ctx.out_dir, ctx.model_id, geometry.vertices, tex.rgb, cameras=geometry.cameras)
                 b_meta = json.loads(Path(paths["json"]).read_text(encoding="utf-8"))
-                geometry.anchors = geometry.anchors or b_meta.get("anchors", {})
+                if geometry.source == "fit":  # şablonun çapaları kişinin ölçüsü değil; boş kalsın
+                    geometry.anchors = geometry.anchors or b_meta.get("anchors", {})
                 export_meta = {k: b_meta[k] for k in ("axes", "topology") if k in b_meta}
                 exported = {"glb": paths["glb"], "source": geometry.source}
             else:
