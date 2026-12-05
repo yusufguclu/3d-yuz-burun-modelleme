@@ -156,6 +156,11 @@ def run(views: list[View], ctx: Context) -> dict:
                 ctx.warnings.append(qc.warn(
                     "qc_unavailable", "Yüz kontrolü şu an çalışmıyor; fotoğraflar kontrol edilmeden kullanıldı."))
             frame_views: list[View] = []
+            # Güvenli mod videoyu kapatır; ama fotoğraf hiç yoksa video tek kaynak, kapatmak
+            # "ön fotoğraf bulunamadı" hatasına düşürür. O durumda kareler kullanılır.
+            if ctx.safe_mode and not any(v.kind == "image" for v in views):
+                ctx.allow_frames = True
+                ctx.debug["safe_mode_video"] = "yalnız video: güvenli modda kareler kullanıldı (siluet kapalı)"
             for v in views:
                 if v.kind == "image":
                     res = qc.analyze_image(v.image, slot_hint=v.slot)
@@ -173,7 +178,7 @@ def run(views: list[View], ctx: Context) -> dict:
                         v.roles.append("silhouette")
                 elif v.kind == "video":
                     v.slot, v.slot_source = "video", v.slot_source or "auto"
-                    if ctx.safe_mode:
+                    if ctx.safe_mode and not ctx.allow_frames:
                         v.qc = {"skipped": "safe_mode"}
                         continue
                     try:

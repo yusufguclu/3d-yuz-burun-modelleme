@@ -58,7 +58,7 @@ def fit_geometry(views: list[View], ctx: Context) -> Geometry | None:
         return None
     from .fitting import fit_from_views
 
-    g = Geometry(**fit_from_views(views, safe_mode=ctx.safe_mode))
+    g = Geometry(**fit_from_views(views, safe_mode=ctx.safe_mode and not ctx.allow_frames))
     g.metrics.setdefault("fit", {})["warmup_wait_ms"] = waited
     # Dokusuz kişiye özgü kafa: B'nin dokulu dışa aktarması yoksa akış bunu sunar (şablon yerine).
     try:
