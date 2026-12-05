@@ -1,19 +1,17 @@
 """FLAME 5.023 köşeli şablon için dikişsiz (yüz tek parça) UV haritası ve raster önbelleği.
 
-xatlas yüzü ~128 küçük adaya böldüğü için yüz ortasında dikiş izleri oluşturuyordu.
-Bu modül FLAME topolojisini yalnızca başın arkasından bölerek şu 4 temiz adaya açar:
-  1. Ön Yüz + Yanaklar + Burun + Kulaklar + Boyun Önü (tek parça, yüz üzerinde 0 dikiş)
-  2. Kafatası Arkası (saçlı arka bölge)
-  3. Sol Göz Küresi (ön + arka yarımküre)
-  4. Sağ Göz Küresi (ön + arka yarımküre)
-
-Ön/arka kafa adaları Floater Ortalama Değer Ağırlıklı (Mean Value) Tutte harmonik
-çözümüyle açılır; bu yöntem yüz üzerinde ters dönen/çakışan üçgen olmamasını
-matematiksel olarak garanti eder.
+Bu modül:
+1. Öncelikli olarak repo kökündeki `assets/flame_uv.json` (`vt`, `ft`, `glb_to_flame`)
+   dosyasını okur; böylece A, B ve C tek ortak UV topolojisini kullanır.
+2. `assets/flame_uv.json` yoksa (veya yeniden üretim istenirse) yüz + yanaklar + çene +
+   kulaklar + boyun önünü tek kesintisiz adada tutan 4 adalı Mean-Value Tutte harmonik
+   UV açılımını üretir.
+3. `size × size` (varsayılan 2048×2048) barisentrik rasterleştirme önbelleğini oluşturur.
 """
 from __future__ import annotations
 
 from dataclasses import dataclass
+import json
 from pathlib import Path
 
 import numpy as np
@@ -22,17 +20,18 @@ import scipy.sparse.linalg as spla
 
 ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_BASE_OBJ = ROOT / "assets" / "flame_base.obj"
+DEFAULT_UV_JSON = ROOT / "assets" / "flame_uv.json"
 DEFAULT_CACHE_DIR = ROOT / "backend" / "cache"
-CACHE_VERSION = "v2_harmonic"
+CACHE_VERSION = "v3_harmonic"
 
 
 @dataclass(frozen=True)
 class UVTemplate:
     """Sabit FLAME topolojisi için bölünmüş UV şablonu."""
 
-    vmapping: np.ndarray  # (M,) uint32: UV köşesi -> FLAME köşesi (0..5022)
-    uv_faces: np.ndarray  # (F, 3) uint32: UV köşelerine indeksler
-    uvs: np.ndarray       # (M, 2) float32: [0, 1] aralığında (u, v), v=0 alt / v=1 üst
+    vmapping: np.ndarray    # (M,) uint32: UV köşesi -> FLAME köşesi (0..5022)
+    uv_faces: np.ndarray    # (F, 3) uint32: UV köşelerine indeksler
+    uvs: np.ndarray         # (M, 2) float32: [0, 1] aralığında (u, v), v=0 alt / v=1 üst
     base_faces: np.ndarray  # (F, 3) uint32: orijinal 5023 köşe indeksleri
 
 
@@ -106,6 +105,7 @@ def _solve_harmonic_disk(
     flip_boundary: bool = False,
     cap_inner_loops: bool = False,
     is_front_face: bool = False,
+    center_zoom_gamma: float = 1.0,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Topolojik diski Mean-Value Tutte harmonik gömme ile [u0, v0, u1, v1] kutusuna açar."""
     uniq = np.unique(tris)
@@ -228,6 +228,24 @@ def _solve_harmonic_disk(
         if y_corr < 0:
             uv[:, 1] = v0 + v1 - uv[:, 1]
 
+    # Merkez (burun/göz) yoğunluğunu yön bozmadan artır: r -> r^gamma (gamma < 1)
+    if center_zoom_gamma != 1.0:
+        du = (uv[:, 0] - cu) / ru
+        dv = (uv[:, 1] - cv) / rv
+        r = np.sqrt(du * du + dv * dv)
+        scale = np.where(r > 1e-7, np.power(np.clip(r, 1e-7, 1.0), center_zoom_gamma - 1.0), 1.0)
+        uv[:, 0] = cu + ru * du * scale
+        uv[:, 1] = cv + rv * dv * scale
+
+    # Pozitif UV sarımını garanti et
+    p = uv[ltris]
+    areas = 0.5 * (
+        (p[:, 1, 0] - p[:, 0, 0]) * (p[:, 2, 1] - p[:, 0, 1])
+        - (p[:, 2, 0] - p[:, 0, 0]) * (p[:, 1, 1] - p[:, 0, 1])
+    )
+    if np.mean(areas) < 0:
+        uv[:, 0] = u0 + u1 - uv[:, 0]
+
     return uniq.astype(np.uint32), ltris.astype(np.uint32), uv.astype(np.float32)
 
 
@@ -245,7 +263,7 @@ def _unwrap_sphere_half(
 
     vm_list, tf_list, uv_list = [], [], []
     offset = 0
-    for mask, box in ((is_front, box_front), (np.logical_not(is_front), box_back)):
+    for mask, box, x_sign in ((is_front, box_front, 1.0), (np.logical_not(is_front), box_back, -1.0)):
         sub_tris = tris[mask]
         if len(sub_tris) == 0:
             continue
@@ -257,7 +275,7 @@ def _unwrap_sphere_half(
         u0, v0, u1, v1 = box
         cu, cv = 0.5 * (u0 + u1), 0.5 * (v0 + v1)
         ru, rv = 0.48 * (u1 - u0), 0.48 * (v1 - v0)
-        sub_uv = np.stack([cu + ru * rel[:, 0], cv + rv * rel[:, 1]], axis=1).astype(np.float32)
+        sub_uv = np.stack([cu + x_sign * ru * rel[:, 0], cv + rv * rel[:, 1]], axis=1).astype(np.float32)
         vm_list.append(u_idx.astype(np.uint32))
         tf_list.append(lt.astype(np.uint32))
         uv_list.append(sub_uv)
@@ -266,29 +284,36 @@ def _unwrap_sphere_half(
     return np.concatenate(vm_list), np.vstack(tf_list), np.vstack(uv_list)
 
 
-def _generate_seam_free_flame_uv(verts: np.ndarray, faces: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """FLAME 5.023 köşeli mesh için yüz üzerinde 0 dikişli 4 adalı UV düzeni üretir."""
+def generate_seam_free_flame_uv(verts: np.ndarray, faces: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """FLAME 5.023 köşeli mesh için yüz üzerinde 0 dikişli 4 adalı UV düzeni üretir.
+
+    Dönen `ft` dizisi orijinal `faces` (0..9975) ile birebir aynı üçgen sırasındadır:
+    `vmapping[ft] == faces`.
+    """
     comps = _split_connected_components(faces, len(verts))
     head_set = comps[0]
-    head_mask = np.array([int(tri[0]) in head_set for tri in faces])
-    f_head = faces[head_mask]
+    head_idx = np.array([i for i, tri in enumerate(faces) if int(tri[0]) in head_set], dtype=np.int64)
+    f_head = faces[head_idx]
 
     theta = np.arctan2(verts[:, 0], verts[:, 2] - (-0.045))
     is_front = np.mean(np.abs(theta[f_head]), axis=1) < 2.20
-    f_front = f_head[is_front]
-    f_back = f_head[~is_front]
+    front_tri_idx = head_idx[is_front]
+    back_tri_idx = head_idx[~is_front]
 
     vm_f, tf_f, uv_f = _solve_harmonic_disk(
-        verts, f_front, box=(0.025, 0.03, 0.765, 0.97),
-        flip_boundary=False, cap_inner_loops=True, is_front_face=True,
+        verts, faces[front_tri_idx], box=(0.025, 0.03, 0.765, 0.97),
+        flip_boundary=False, cap_inner_loops=True, is_front_face=True, center_zoom_gamma=0.60,
     )
     vm_b, tf_b, uv_b = _solve_harmonic_disk(
-        verts, f_back, box=(0.80, 0.34, 0.975, 0.96),
+        verts, faces[back_tri_idx], box=(0.80, 0.34, 0.975, 0.96),
         flip_boundary=True, cap_inner_loops=False, is_front_face=False,
     )
 
+    ft_ordered = np.zeros_like(faces, dtype=np.uint32)
+    ft_ordered[front_tri_idx] = tf_f
+    ft_ordered[back_tri_idx] = tf_b + len(vm_f)
+
     vm_parts = [vm_f, vm_b]
-    tf_parts = [tf_f, tf_b + len(vm_f)]
     uv_parts = [uv_f, uv_b]
     offset = len(vm_f) + len(vm_b)
 
@@ -297,29 +322,80 @@ def _generate_seam_free_flame_uv(verts: np.ndarray, faces: np.ndarray) -> tuple[
         ((0.80, 0.03, 0.88, 0.15), (0.89, 0.03, 0.97, 0.15)),
     ]
     for e_i, e_set in enumerate(comps[1:3]):
-        e_mask = np.array([int(tri[0]) in e_set for tri in faces])
-        vm_e, tf_e, uv_e = _unwrap_sphere_half(verts, faces[e_mask], *eye_boxes[e_i])
+        e_idx = np.array([i for i, tri in enumerate(faces) if int(tri[0]) in e_set], dtype=np.int64)
+        e_tris = faces[e_idx]
+        # _unwrap_sphere_half ön/arka sırayı korur; orijinal e_idx sırasına geri eşle
+        uniq_all = np.unique(e_tris)
+        center = verts[uniq_all].mean(axis=0)
+        is_e_front = np.mean(verts[e_tris, 2], axis=1) >= center[2]
+        vm_e, tf_e, uv_e = _unwrap_sphere_half(verts, e_tris, *eye_boxes[e_i])
+        e_front_idx = e_idx[is_e_front]
+        e_back_idx = e_idx[~is_e_front]
+        n_ef = len(e_front_idx)
+        ft_ordered[e_front_idx] = tf_e[:n_ef] + offset
+        ft_ordered[e_back_idx] = tf_e[n_ef:] + offset
         vm_parts.append(vm_e)
-        tf_parts.append(tf_e + offset)
         uv_parts.append(uv_e)
         offset += len(vm_e)
 
-    return np.concatenate(vm_parts), np.vstack(tf_parts), np.vstack(uv_parts)
+    vmapping = np.concatenate(vm_parts)
+    uvs = np.vstack(uv_parts)
+    assert np.array_equal(vmapping[ft_ordered], faces), "UV üçgen sırası FLAME faces ile uyuşmuyor!"
+    return vmapping, ft_ordered, uvs
+
+
+def write_flame_uv_json(
+    uv_json_path: Path = DEFAULT_UV_JSON,
+    base_obj: Path = DEFAULT_BASE_OBJ,
+) -> dict:
+    """B'nin dikişsiz harmonik UV şablonunu `assets/flame_uv.json` sözleşmesiyle yazar."""
+    base_verts, base_faces = load_obj_geometry(base_obj)
+    vmapping, uv_faces, uvs = generate_seam_free_flame_uv(base_verts, base_faces)
+    payload = {
+        "source": "harmonic_v3: yuz+yanak+kulak+boyun tek ada (Mean-Value Tutte + merkez yogunlastirma), arka bas + gozler; 2048",
+        "flame_vertices": int(len(base_verts)),
+        "faces": int(len(base_faces)),
+        "uv_count": int(len(uvs)),
+        "glb_vertices": int(len(vmapping)),
+        "vt": np.round(uvs, 6).tolist(),
+        "ft": uv_faces.tolist(),
+        "glb_to_flame": vmapping.tolist(),
+    }
+    uv_json_path.write_text(json.dumps(payload, separators=(",", ":")), encoding="utf-8")
+    return payload
+
+
+def _load_uv_from_json(uv_json_path: Path, base_faces: np.ndarray) -> UVTemplate | None:
+    if not uv_json_path.exists():
+        return None
+    data = json.loads(uv_json_path.read_text(encoding="utf-8"))
+    vt = np.asarray(data["vt"], dtype=np.float32)
+    ft = np.asarray(data["ft"], dtype=np.uint32)
+    g2f = np.asarray(data["glb_to_flame"], dtype=np.uint32)
+    if len(vt) != len(g2f) or ft.max() >= len(vt):
+        return None
+    if not np.array_equal(g2f[ft], base_faces):
+        raise ValueError(f"{uv_json_path} içindeki glb_to_flame[ft] dizisi FLAME faces ile uyuşmuyor!")
+    return UVTemplate(vmapping=g2f, uv_faces=ft, uvs=vt, base_faces=base_faces)
 
 
 def build_or_load_uv_template(
     base_obj: Path = DEFAULT_BASE_OBJ,
+    uv_json: Path = DEFAULT_UV_JSON,
     cache_dir: Path = DEFAULT_CACHE_DIR,
     resolution: int = 2048,
     padding: int = 8,
 ) -> UVTemplate:
-    """Sabit dikişsiz UV şablonunu önbellekten yükler veya üretir."""
+    """Ortak UV şablonunu önce `assets/flame_uv.json`'dan yükler, yoksa harmonik UV üretir."""
     del resolution, padding
-    cache_dir.mkdir(parents=True, exist_ok=True)
-    cache_path = cache_dir / f"uv_template_{CACHE_VERSION}.npz"
-
     base_verts, base_faces = load_obj_geometry(base_obj)
 
+    from_json = _load_uv_from_json(uv_json, base_faces)
+    if from_json is not None:
+        return from_json
+
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    cache_path = cache_dir / f"uv_template_{CACHE_VERSION}.npz"
     if cache_path.exists():
         data = np.load(cache_path)
         return UVTemplate(
@@ -329,7 +405,7 @@ def build_or_load_uv_template(
             base_faces=base_faces,
         )
 
-    vmapping, uv_faces, uvs = _generate_seam_free_flame_uv(base_verts, base_faces)
+    vmapping, uv_faces, uvs = generate_seam_free_flame_uv(base_verts, base_faces)
     np.savez_compressed(cache_path, vmapping=vmapping, uv_faces=uv_faces, uvs=uvs)
     return UVTemplate(
         vmapping=vmapping,
@@ -343,10 +419,13 @@ def build_or_load_uv_raster_cache(
     uv_template: UVTemplate,
     size: int = 2048,
     cache_dir: Path = DEFAULT_CACHE_DIR,
+    uv_json: Path = DEFAULT_UV_JSON,
 ) -> UVRasterCache:
     """`size × size` UV ızgarası için barisentrik rasterleştirme önbelleğini üretir/yükler."""
     cache_dir.mkdir(parents=True, exist_ok=True)
-    cache_path = cache_dir / f"uv_raster_{CACHE_VERSION}_{size}.npz"
+    # UV değiştiğinde önbelleğin bayatlamaması için köşe+üçgen+özet imzalı anahtar kullan
+    sig = f"{len(uv_template.uvs)}_{int(uv_template.uv_faces[0].sum())}_{round(float(uv_template.uvs[0, 0]), 4)}"
+    cache_path = cache_dir / f"uv_raster_{CACHE_VERSION}_{size}_{sig}.npz"
 
     if cache_path.exists():
         data = np.load(cache_path)
