@@ -234,7 +234,10 @@ def fit_profile_camera(obs: ProfileObs, verts: np.ndarray, faces: np.ndarray, no
         # saç sınırı (perçem, sakal) ve ona HAIR_MARGIN_PX satırdan yakın ten noktaları hizalamaya katılmaz:
         # perçemin hemen altında alın görünmez, ten konturu saç sınırında kesilir
         hair_y = obs.contour[~obs.skin, 1]
-        near_hair = (np.abs(obs.contour[:, 1][:, None] - hair_y[None, :]) < HAIR_MARGIN_PX).any(1) if len(hair_y) else False
+        # saç yoksa (kel/kazınmış baş, şapka arka planla birleşmiş) boş maske; False skaler olunca
+        # ~False = -1 tamsayı olur ve bool dizisiyle &= çöker
+        near_hair = ((np.abs(obs.contour[:, 1][:, None] - hair_y[None, :]) < HAIR_MARGIN_PX).any(1) if len(hair_y)
+                     else np.zeros(len(obs.contour), bool))
         ok_pts &= obs.skin & ~near_hair
     allimg = obs.contour[ok_pts]
     yn0, yn1 = nose_y_band
