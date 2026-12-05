@@ -696,7 +696,11 @@ def main():
     tmp = EVAL_ROOT / f"_tmp-{uuid.uuid4().hex[:8]}"
     results, full = [], []
     try:
-        for f in args.klasorler:
+        import glob
+
+        # PowerShell/cmd joker karakteri açmaz: "data/now/*" burada açılır
+        folders = [q for a in args.klasorler for q in (sorted(glob.glob(a)) or [a]) if Path(q).is_dir()]
+        for f in folders:
             folder = Path(f)
             name = folder.name
             print(f"[{name}] hazırlanıyor…", flush=True)
