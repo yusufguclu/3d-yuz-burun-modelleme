@@ -49,27 +49,25 @@ _SEGMENTER_LOCK = threading.Lock()
 _LANDMARKER_LOCK = threading.Lock()
 _CACHED_SEGMENTER: mp_vision.ImageSegmenter | None = None
 _CACHED_LANDMARKER: mp_vision.FaceLandmarker | None = None
-_CACHED_EAR_INDICES: np.ndarray | None = None
-_EAR_INDICES_LOADED = False
+_CACHED_FLAME_MASKS: dict[str, np.ndarray] | None = None
+_FLAME_MASKS_LOADED = False
 
 
-def _load_ear_vertex_indices() -> np.ndarray | None:
-    """FLAME_masks.pkl içinden sol ve sağ kulak köşe indekslerini (5023 uzayı) döndürür."""
-    global _CACHED_EAR_INDICES, _EAR_INDICES_LOADED
-    if _EAR_INDICES_LOADED:
-        return _CACHED_EAR_INDICES
-    _EAR_INDICES_LOADED = True
+def _load_flame_masks() -> dict[str, np.ndarray] | None:
+    """FLAME_masks.pkl sözlüğünü (5023 köşe bölgesi indeksleri) önbellekten döndürür."""
+    global _CACHED_FLAME_MASKS, _FLAME_MASKS_LOADED
+    if _FLAME_MASKS_LOADED:
+        return _CACHED_FLAME_MASKS
+    _FLAME_MASKS_LOADED = True
     if not FLAME_MASKS_PATH.exists():
         return None
     try:
         with FLAME_MASKS_PATH.open("rb") as f:
-            masks = pickle.load(f, encoding="latin1")
-        parts = [np.asarray(masks[k], dtype=np.int64) for k in ("left_ear", "right_ear") if k in masks]
-        if parts:
-            _CACHED_EAR_INDICES = np.unique(np.concatenate(parts))
+            raw = pickle.load(f, encoding="latin1")
+        _CACHED_FLAME_MASKS = {k: np.asarray(v, dtype=np.int64) for k, v in raw.items()}
     except Exception:
-        _CACHED_EAR_INDICES = None
-    return _CACHED_EAR_INDICES
+        _CACHED_FLAME_MASKS = None
+    return _CACHED_FLAME_MASKS
 
 
 def _build_uv_ear_mask(
@@ -79,9 +77,13 @@ def _build_uv_ear_mask(
     texture_size: int,
 ) -> np.ndarray | None:
     """FLAME kulak üçgenlerinden (yalnız şakak dışı kepçe |x|>0.073) pürüzsüz [0, 1] kulak koruması üretir."""
-    ear_idx = _load_ear_vertex_indices()
-    if ear_idx is None or len(ear_idx) == 0:
+    masks = _load_flame_masks()
+    if not masks:
         return None
+    parts = [masks[k] for k in ("left_ear", "right_ear") if k in masks]
+    if not parts:
+        return None
+    ear_idx = np.unique(np.concatenate(parts))
     tri_verts = tpl.vmapping[tpl.uv_faces[rc.tri_idx]]
     in_ear = np.isin(tri_verts, ear_idx).all(axis=1) & (np.abs(pos[:, 0]) > 0.073)
     if not np.any(in_ear):
@@ -91,6 +93,26 @@ def _build_uv_ear_mask(
     mask_smooth = cv2.GaussianBlur(mask_u8, (0, 0), sigmaX=2.5, sigmaY=2.5)
     ear_tex = np.maximum(mask_u8, mask_smooth)
     return ear_tex[rc.py, rc.px].astype(np.float32)
+
+
+def _build_uv_eyelid_mask(
+    tpl: UVTemplate,
+    rc: UVRasterCache,
+    eyeball_mask: np.ndarray | None,
+) -> np.ndarray | None:
+    """Göz küresi dışındaki sol/sağ göz kapağı üçgenlerini döndürür (göz akı taşmasını temizlemek için)."""
+    masks = _load_flame_masks()
+    if not masks:
+        return None
+    parts = [masks[k] for k in ("left_eye_region", "right_eye_region") if k in masks]
+    if not parts:
+        return None
+    eye_idx = np.unique(np.concatenate(parts))
+    tri_verts = tpl.vmapping[tpl.uv_faces[rc.tri_idx]]
+    in_lid = np.isin(tri_verts, eye_idx).any(axis=1)
+    if eyeball_mask is not None:
+        in_lid = in_lid & (~eyeball_mask)
+    return in_lid if np.any(in_lid) else None
 
 try:
     import torch as _torch  # type: ignore
@@ -721,8 +743,8 @@ def _compute_smooth_scalp_weights(
     z = pos[:, 2]
 
     # Alın üstü + şakaklarda gerçek saç çizgisiyle uyumlu yumuşak saçlı deri geçişi
-    hairline_y = 0.080 - 1.15 * (x ** 2) - 0.16 * np.clip(0.010 - z, 0.0, 0.08)
-    top_t = np.clip((y - hairline_y) / 0.024 + 0.5, 0.0, 1.0)
+    hairline_y = 0.082 - 1.15 * (x ** 2) - 0.16 * np.clip(0.010 - z, 0.0, 0.08)
+    top_t = np.clip((y - hairline_y) / 0.032 + 0.5, 0.0, 1.0)
 
     # Kafa arkası (kulak arkası -> ense): alt enseye doğru kavisle daralarak yumuşak biter (köşe flap yapmaz)
     back_z_thresh = -0.058 + 0.18 * np.clip(-0.032 - y, 0.0, 0.055)
@@ -775,6 +797,7 @@ def _fill_unseen_and_dilate(
     buzzcut_scalp: bool = True,
     dilate_px: int = 8,
     ear_mask: np.ndarray | None = None,
+    eyelid_mask: np.ndarray | None = None,
 ) -> np.ndarray:
     """Görülmeyen alanları temiz kenarla doldurur, boyun/çene-altı dikişini eşitler, saçlı deriyi gölgeler ve 8 px genişletir."""
     # Görünürlük/yaka/boğaz sınırındaki karanlık kenar saçaklarını temizle (çene altı sakalı 3x3 ile koru)
@@ -894,7 +917,34 @@ def _fill_unseen_and_dilate(
         cur_col = out[rc.py[neck_zone], rc.px[neck_zone]]
         out[rc.py[neck_zone], rc.px[neck_zone]] = cur_col * (1.0 - blend_t) + neck_skin_color[None, :] * blend_t
 
+    # Göz kapağı kenarında nötr/kamera açısı farkından taşan beyaz göz akı (sclera) piksellerini yerel kapak tenine yumuşat
+    if eyelid_mask is not None and np.any(eyelid_mask):
+        dist_hole = cv2.distanceTransform(uv_island_mask.astype(np.uint8), cv2.DIST_L2, 3)
+        d_hole_tex = dist_hole[rc.py, rc.px]
+        for side_mask in (pos[:, 0] >= 0.0, pos[:, 0] < 0.0):
+            ref_skin_sel = seen_texels & eyelid_mask & side_mask & (d_hole_tex >= 8.0) & (d_hole_tex <= 24.0)
+            if np.count_nonzero(ref_skin_sel) <= 40:
+                continue
+            ref_px = out[rc.py[ref_skin_sel], rc.px[ref_skin_sel]]
+            ref_lum = 0.299 * ref_px[:, 0] + 0.587 * ref_px[:, 1] + 0.114 * ref_px[:, 2]
+            med_rl = float(np.median(ref_lum))
+            bright_lid = ref_px[ref_lum >= 0.72 * med_rl]
+            eye_skin = np.median(bright_lid if len(bright_lid) > 20 else ref_px, axis=0).astype(np.float32)
+            skin_lum = float(0.299 * eye_skin[0] + 0.587 * eye_skin[1] + 0.114 * eye_skin[2])
+            skin_warm = float(eye_skin[0] - eye_skin[2])
+
+            rim_sel = seen_texels & eyelid_mask & side_mask & (d_hole_tex <= 7.0)
+            if np.any(rim_sel):
+                cur_rim = out[rc.py[rim_sel], rc.px[rim_sel]]
+                c_lum = 0.299 * cur_rim[:, 0] + 0.587 * cur_rim[:, 1] + 0.114 * cur_rim[:, 2]
+                c_warm = cur_rim[:, 0] - cur_rim[:, 2]
+                is_sclera = (c_lum > 1.07 * skin_lum) & (c_warm < 0.72 * max(skin_warm, 12.0))
+                if np.any(is_sclera):
+                    t_sc = np.where(is_sclera, np.clip((1.0 - d_hole_tex[rim_sel] / 7.5) * 0.85, 0.0, 0.85), 0.0)[:, None]
+                    out[rc.py[rim_sel], rc.px[rim_sel]] = cur_rim * (1.0 - t_sc) + eye_skin[None, :] * t_sc
+
     if buzzcut_scalp:
+        a_tex = _compute_smooth_scalp_weights(pos, ear_mask=ear_mask)
         if hair_color_rgb is not None:
             scalp_color = hair_color_rgb.astype(np.float32)
         else:
@@ -904,8 +954,18 @@ def _fill_unseen_and_dilate(
             else:
                 scalp_color = np.array([62.0, 48.0, 40.0], dtype=np.float32)
 
+        # Şakak/alın sınırında görülen gerçek saç rengiyle sentetik kafa tepesi tonunu harmanla (sert ton bandı oluşmasın)
+        neck_ref_lum = float(0.299 * neck_skin_color[0] + 0.587 * neck_skin_color[1] + 0.114 * neck_skin_color[2])
+        hair_border = seen_texels & (a_tex >= 0.05) & (a_tex <= 0.70)
+        if np.count_nonzero(hair_border) > 120:
+            hb_rgb = out[rc.py[hair_border], rc.px[hair_border]]
+            hb_lum = 0.299 * hb_rgb[:, 0] + 0.587 * hb_rgb[:, 1] + 0.114 * hb_rgb[:, 2]
+            dark_hair = hb_rgb[hb_lum < 0.75 * neck_ref_lum]
+            if len(dark_hair) > 80:
+                seen_hair_col = np.median(dark_hair, axis=0).astype(np.float32)
+                scalp_color = (0.65 * seen_hair_col + 0.35 * scalp_color).astype(np.float32)
+
         # 3D uzayda sürekli ağırlığı doğrudan kullan (2D UV bulanıklaştırma dikişte zikzak üretmez)
-        a_tex = _compute_smooth_scalp_weights(pos, ear_mask=ear_mask)
         scalp_rgb_tex = _synthesize_scalp_texture(pos, scalp_color)
         base_tex = out[rc.py, rc.px]
         out[rc.py, rc.px] = base_tex * (1.0 - a_tex[:, None]) + scalp_rgb_tex * a_tex[:, None]
@@ -1281,6 +1341,7 @@ def blend_multiview_texture(
     pos, nrm = sample_texel_geometry(vertices_5023, tpl, rc)
     eyeball_mask = tpl.vmapping[tpl.uv_faces[rc.tri_idx, 0]] >= 3931
     ear_mask = _build_uv_ear_mask(tpl, rc, pos, texture_size)
+    eyelid_mask = _build_uv_eyelid_mask(tpl, rc, eyeball_mask)
     rc_scene = _build_raycasting_scene(vertices_5023, tpl.base_faces)
 
     # Eksik kişi maskelerini oluştur (önbellekteki segmenter singleton'ını kullan)
@@ -1369,6 +1430,7 @@ def blend_multiview_texture(
         buzzcut_scalp=buzzcut_scalp,
         dilate_px=8,
         ear_mask=ear_mask,
+        eyelid_mask=eyelid_mask,
     )
 
     stats = {

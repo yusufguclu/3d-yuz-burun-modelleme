@@ -33,8 +33,8 @@ log = logging.getLogger("burun.nose")
 ASSETS = Path(__file__).resolve().parents[2] / "assets"
 MAX_CAM_MM = 2.5          # profil kamerasının burun dışı kontur hatası bundan büyükse görünüm atlanır
 MAX_BORDER = 0.05         # yüz konturunun bu oranı kare kenarındaysa görünüm atlanır
-FREE_MAX_LMK_WORSE = 0.3  # serbest adım burun noktalarını bundan fazla kötüleştirirse uygulanmaz (mm)
-FREE_MAX_LAP_MM = 1.5     # serbest adımın düzgünlük (Laplace) üst sınırı (mm); üstü = sivri/basamak riski
+FREE_MAX_LMK_WORSE = 0.35 # serbest adım burun noktalarını bundan fazla kötüleştirirse uygulanmaz (mm)
+FREE_MAX_LAP_MM = 1.8     # serbest adımın düzgünlük (Laplace) üst sınırı (mm); üstü = sivri/basamak riski
 PROFILE_MAX_SIDE = 1200   # profil görüntüsü bu boyuta küçültülür (hassasiyet/hız dengesi, ölçüldü)
 
 
@@ -69,6 +69,7 @@ def refine_nose(geometry: Geometry, views: list[View], ctx: Context) -> Geometry
     f35 = float(geometry.metrics.get("fit", {}).get("f35") or 26.0)
 
     profiles = []
+    n_vid_prof = 0
     for v in views:
         if "silhouette" not in (v.roles or []) or v.image is None:
             continue
@@ -96,10 +97,23 @@ def refine_nose(geometry: Geometry, views: list[View], ctx: Context) -> Geometry
                 continue
             band = (verts[:, 1] >= nb[0]) & (verts[:, 1] <= nb[1])
             pb = cam.project(verts[band])
+            obs.weight = 1.0 if v.kind == "image" else 0.75
+            if v.kind != "image":
+                n_vid_prof += 1
             profiles.append((obs, cam, (float(pb[:, 1].min()), float(pb[:, 1].max()))))
-            rep["profiles"].append({"view": vid, "yaw": cam.yaw, "pitch": cam.pitch, "cam_mm": round(cam_mm, 2)})
+            rep["profiles"].append({"view": vid, "kind": v.kind, "yaw": cam.yaw, "pitch": cam.pitch, "cam_mm": round(cam_mm, 2)})
         except Exception as exc:  # tek görünüm akışı durdurmasın
             rep["profiles"].append({"view": vid, "skip": f"{type(exc).__name__}: {exc}"})
+
+    # Video siluet kareleri çok sayıdaysa ağırlıklarını dengele; gerçek 90° foto varsa ±45° kenarları yardımcı yap
+    has_img_prof = any(r.get("kind") == "image" and "skip" not in r for r in rep["profiles"])
+    if n_vid_prof > 1:
+        vid_scale = (0.75 if has_img_prof else 0.90) / (n_vid_prof ** 0.5)
+        for obs, _, _ in profiles:
+            if obs.weight < 1.0:
+                obs.weight = float(vid_scale)
+    has_true_profile = len(profiles) > 0
+
     # ±45° burun konturu: oturtma kamerası olan çapraz görünümler (zorunlu üç fotoğrafla da çalışır)
     by_index = {v.index: v for v in views}
     if os.environ.get("BURUN_NOSE_EDGES", "1") != "0":
@@ -113,10 +127,17 @@ def refine_nose(geometry: Geometry, views: list[View], ctx: Context) -> Geometry
             try:
                 lm = np.asarray(v.landmarks)
                 face_h = float(np.ptp(lm[:, 1]) * cam["height"])
-                res = nose_edges.side_contour(vid, v.image, cam, verts, nose_idx, an["pronasale"], an["nasion"], face_h)
+                res = nose_edges.side_contour(
+                    vid, v.image, cam, verts, nose_idx, an["pronasale"], an["nasion"], face_h,
+                    landmarks_norm=v.landmarks, subnasale_vid=an.get("subnasale"),
+                )
                 if res is not None:
+                    if has_true_profile:
+                        res[0].weight *= 0.22
+                    elif v.kind == "frame":
+                        res[0].weight *= 0.65
                     profiles.append(res)
-                    rep["profiles"].append({"view": vid, "kind": "kenar", "angle": round(res[1].yaw, 1), "points": int(len(res[0].contour))})
+                    rep["profiles"].append({"view": vid, "kind": "kenar", "angle": round(res[1].yaw, 1), "points": int(len(res[0].contour)), "w": round(res[0].weight, 2)})
             except Exception as exc:
                 rep["profiles"].append({"view": vid, "kind": "kenar", "skip": f"{type(exc).__name__}: {exc}"})
     if not profiles:

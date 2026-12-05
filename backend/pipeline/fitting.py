@@ -24,12 +24,12 @@ import torch
 from .flame import Flame
 
 DEFAULT_F35 = 26.0
-NOSE_WEIGHT = 2.5
+NOSE_WEIGHT = 3.0
 HUBER_DELTA = 0.01          # yüz yüksekliğinin %1'i
-LAMBDA_BETA = 2e-6
-LAMBDA_PSI = 2e-5
+LAMBDA_BETA = 1.5e-6
+LAMBDA_PSI = 5e-5           # göz kapağı/nötr ifadenin statik kameraya aşırı sapmasını sınırlar
 LAMBDA_F = 1e-3
-VIS_COS = 0.15              # normal·bakış < bu ise nokta görünmez sayılır
+VIS_COS = 0.12              # normal·bakış < bu ise nokta görünmez sayılır
 MIN_VISIBLE = 12            # bundan az görünür noktası kalan görünüm oturtmaya katılmaz
 MIN_FACE_PX = 40            # yüz yüksekliği bundan küçükse (ya da bozuk noktalar) görünüm atlanır
 MAX_INIT_ERR = 0.15         # solvePnP sonrası medyan hata / yüz yüksekliği bundan büyükse atlanır
@@ -137,7 +137,8 @@ def fit_multiview(views: list[FitView], flame: Flame, n_shape: int = 300, n_expr
         if not (np.isfinite(rvec).all() and np.isfinite(tvec).all() and tvec[2] > 0 and init_err < MAX_INIT_ERR):
             skipped.append((v.name, f"başlangıç pozu tutarsız (hata {init_err:.2f} yüz)"))
             continue
-        w = (vis & ~oval).astype(np.float32) * np.where(nose, NOSE_WEIGHT, 1.0).astype(np.float32)
+        kind_mul = 1.25 if getattr(v, "kind", "image") == "image" else 0.60
+        w = (vis & ~oval).astype(np.float32) * np.where(nose, NOSE_WEIGHT, 1.0).astype(np.float32) * kind_mul
         if (w > 0).sum() < MIN_VISIBLE:
             continue  # neredeyse profil ya da bozuk nokta: bu görünüm atlanır
         kept.append(v)

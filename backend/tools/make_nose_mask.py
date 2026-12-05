@@ -27,7 +27,48 @@ from export_flame_base import PKL, ROOT, load_flame  # noqa: E402
 
 MASKS = ROOT / "assets" / "flame" / "FLAME_masks.pkl"
 OUT = ROOT / "assets" / "nose_mask.json"
-FALLOFF_MM = 6.0  # kenardan bu kadar içeride ağırlık 1 olur
+FALLOFF_MM = 8.0  # kenardan bu kadar içeride ağırlık 1 olur
+
+
+def _expand_nose_vertices(v: np.ndarray, masks: dict) -> np.ndarray:
+    """FLAME 'nose' kümesini üst burun kökü (nasion) ve tabana (subnasale) uzatır; göz/dudak/glabella hariç."""
+    base_nose = np.asarray(masks["nose"], dtype=np.int64)
+    blocked = np.unique(
+        np.concatenate(
+            [
+                np.asarray(masks["left_eye_region"], dtype=np.int64),
+                np.asarray(masks["right_eye_region"], dtype=np.int64),
+                np.asarray(masks["forehead"], dtype=np.int64),
+                np.asarray(masks["lips"], dtype=np.int64),
+                np.asarray(masks["left_eyeball"], dtype=np.int64),
+                np.asarray(masks["right_eyeball"], dtype=np.int64),
+            ]
+        )
+    )
+    is_blocked = np.zeros(len(v), dtype=bool)
+    is_blocked[blocked] = True
+
+    # Üst kemer/kök (nasion y=34.3 mm, glabella y=48.7 mm): göz iç köşesi/kaş dışına taşmadan dar koridor
+    upper_bridge = (
+        (v[:, 1] >= 0.015)
+        & (v[:, 1] <= 0.041)
+        & (np.abs(v[:, 0]) <= 0.0125)
+        & (v[:, 2] >= 0.042)
+        & (~is_blocked)
+    )
+    # Alt taban/columella (subnasale y=-22.4 mm, labrale_superius y=-39.2 mm): üst dudağa inmeden kanat+kök tabanı
+    lower_base = (
+        (v[:, 1] >= -0.028)
+        & (v[:, 1] <= -0.010)
+        & (np.abs(v[:, 0]) <= 0.020)
+        & (v[:, 2] >= 0.048)
+        & (~is_blocked)
+    )
+    mask = np.zeros(len(v), dtype=bool)
+    mask[base_nose] = True
+    mask[is_blocked] = False
+    mask |= upper_bridge | lower_base
+    return np.flatnonzero(mask).astype(np.int64)
 
 
 def edge_graph(v, f):
@@ -48,7 +89,7 @@ def main():
     v, f = load_flame(PKL)
     with open(MASKS, "rb") as fh:
         masks = pickle.load(fh, encoding="latin1")
-    nose = np.sort(np.asarray(masks["nose"], dtype=np.int64))
+    nose = np.sort(_expand_nose_vertices(v, masks))
 
     inside = np.zeros(len(v), bool)
     inside[nose] = True

@@ -23,11 +23,93 @@ from .silhouette import ProfileCamera, ProfileObs
 
 SIDE_MIN_DEG = 25.0      # bundan az dönük görünümde burun dış çizgisi yanağın önünde değil
 SIDE_MAX_DEG = 75.0      # bundan çok dönükse profil siluetı yolu (silhouette.py) daha iyi
-SEARCH_FRAC = 0.045      # kenar arama yarı genişliği (yüz yüksekliği oranı)
-EDGE_REL_THR = 0.25
-OUTLIER_FRAC = 0.006     # komşu medyanından sapma eşiği (yüz yüksekliği oranı)
+SEARCH_FRAC = 0.042      # kenar arama yarı genişliği (yüz yüksekliği oranı)
+EDGE_REL_THR = 0.22
+OUTLIER_FRAC = 0.0055    # komşu medyanından sapma eşiği (yüz yüksekliği oranı)
 MIN_MATCHES = 12
 MAX_SIDE = 1600          # kenar arama bu çözünürlükte (uzun kenar)
+
+# MediaPipe sol/sağ göz + kaş konturları (45° burun aramasında karşı kirpik/göze sıçramayı engeller)
+_EYE_POLYS = (
+    [33, 246, 161, 160, 159, 158, 157, 173, 133, 155, 154, 153, 145, 144, 163, 7],
+    [362, 398, 384, 385, 386, 387, 388, 466, 263, 249, 390, 373, 374, 380, 381, 382],
+    [70, 63, 105, 66, 107, 55, 65, 52, 53, 46],
+    [300, 293, 334, 296, 336, 285, 295, 282, 283, 276],
+)
+
+
+def _eye_forbid_mask(shape_hw: tuple[int, int], landmarks_norm: np.ndarray | None, face_h: float) -> np.ndarray | None:
+    if landmarks_norm is None or len(landmarks_norm) < 400:
+        return None
+    h, w = shape_hw
+    mask = np.zeros((h, w), dtype=np.uint8)
+    pts_all = np.asarray(landmarks_norm, dtype=np.float64)[:, :2] * np.array([w, h], dtype=np.float64)
+    for idxs in _EYE_POLYS:
+        poly = np.round(pts_all[idxs]).astype(np.int32)
+        cv2.fillPoly(mask, [poly], 1)
+    pad = max(5, int(round(0.020 * face_h)))
+    k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * pad + 1, 2 * pad + 1))
+    return cv2.dilate(mask, k, iterations=1) > 0
+
+
+def _dp_track_contour(
+    gx: np.ndarray,
+    eye_forbid: np.ndarray | None,
+    row_specs: list[tuple[int, int, int, float]],
+    thr: float,
+) -> tuple[list[tuple[float, float]], list[float]]:
+    """Viterbi / dinamik programlama ile satırlar boyunca pürüzsüz burun konturu takip eder (gürültü/kirpik sıçramaz)."""
+    n_rows = len(row_specs)
+    if n_rows < MIN_MATCHES:
+        return [], []
+    # Her satır için olası x aralığı genişliği maks ~2*half+1 (~60 px)
+    dp_scores: list[np.ndarray] = []
+    dp_prev: list[np.ndarray] = []
+    xs_list: list[np.ndarray] = []
+    scale = max(thr, 1e-3)
+
+    for i, (y, a, b, xm) in enumerate(row_specs):
+        xs = np.arange(a, b + 1, dtype=np.float64)
+        xs_list.append(xs)
+        seg = gx[y, a:b + 1].astype(np.float64) / scale
+        if eye_forbid is not None:
+            forb = eye_forbid[y, a:b + 1]
+            seg = np.where(forb, -5.0, seg)
+        # İlk konum öncülünden aşırı uzağa sıçramayı hafifçe cezalandır
+        prior_pen = 0.012 * ((xs - xm) ** 2) / max(len(xs) * 0.25, 4.0)
+        node = seg - prior_pen
+        if i == 0:
+            dp_scores.append(node)
+            dp_prev.append(np.full(len(xs), -1, dtype=np.int32))
+            continue
+
+        prev_s = dp_scores[-1]
+        prev_xs = xs_list[-2]
+        dy = float(y - row_specs[i - 1][0])
+        # İzin verilen yatay sıçrama: dikey boşlukla orantılı, en fazla ±(3*dy+2) px
+        step_pen = (0.14 / max(dy, 1.0)) * ((xs[:, None] - prev_xs[None, :]) ** 2)
+        cand = prev_s[None, :] - step_pen
+        best_j = np.argmax(cand, axis=1)
+        dp_scores.append(node + cand[np.arange(len(xs)), best_j])
+        dp_prev.append(best_j.astype(np.int32))
+
+    # Geri izleme
+    path_idx = [0] * n_rows
+    path_idx[-1] = int(np.argmax(dp_scores[-1]))
+    for i in range(n_rows - 1, 0, -1):
+        path_idx[i - 1] = int(dp_prev[i][path_idx[i]])
+
+    pts: list[tuple[float, float]] = []
+    model_x: list[float] = []
+    for i, (y, a, _, xm) in enumerate(row_specs):
+        x_int = a + path_idx[i]
+        if eye_forbid is not None and eye_forbid[y, x_int]:
+            continue
+        if float(gx[y, x_int]) < 0.90 * thr:
+            continue
+        pts.append((float(x_int) + 0.5, float(y) + 0.5))
+        model_x.append(float(xm))
+    return pts, model_x
 
 
 def _view_angle(R: np.ndarray) -> tuple[float, int]:
@@ -38,7 +120,9 @@ def _view_angle(R: np.ndarray) -> tuple[float, int]:
 
 
 def side_contour(view_id: str, rgb: np.ndarray, cam: dict, verts: np.ndarray, nose_idx: np.ndarray,
-                 tip_vid: int, nasion_vid: int, face_h_px: float) -> tuple[ProfileObs, ProfileCamera, tuple] | None:
+                 tip_vid: int, nasion_vid: int, face_h_px: float,
+                 landmarks_norm: np.ndarray | None = None,
+                 subnasale_vid: int | None = None) -> tuple[ProfileObs, ProfileCamera, tuple] | None:
     """Bir çapraz görünümde burun dış çizgisi kenarlarını bulur. Uygun değilse None."""
     R, t = np.asarray(cam["R"]), np.asarray(cam["t"])
     ang, d = _view_angle(R)
@@ -56,36 +140,44 @@ def side_contour(view_id: str, rgb: np.ndarray, cam: dict, verts: np.ndarray, no
     gray = cv2.cvtColor(img, cv2.COLOR_RGB2GRAY)
     gray = cv2.bilateralFilter(gray, 7, 30, 7)
     gx = np.abs(cv2.Scharr(gray.astype(np.float32), cv2.CV_32F, 1, 0))
+    eye_forbid = _eye_forbid_mask(img.shape[:2], landmarks_norm, fh)
+    if eye_forbid is not None:
+        gx[eye_forbid] = 0.0
     half = max(4, int(round(SEARCH_FRAC * fh)))
-    y0, y1 = int(math.ceil(min(p_nas[1], p_tip[1]))), int(math.floor(max(p_nas[1], p_tip[1])))
+    if subnasale_vid is not None:
+        p_sub = pcam.project(verts[[subnasale_vid]])[0]
+        y_tip_ext = float(p_tip[1]) + 0.42 * max(0.0, float(p_sub[1]) - float(p_tip[1]))
+    else:
+        y_tip_ext = float(p_tip[1]) + 0.04 * fh
+    y0, y1 = int(math.ceil(min(p_nas[1], p_tip[1]))), int(math.floor(max(p_nas[1], y_tip_ext)))
     roi = gx[max(0, y0):min(gx.shape[0], y1 + 1)]
     if roi.size == 0:
         return None
     thr = EDGE_REL_THR * float(np.percentile(roi, 95))
-    pts, model_x = [], []
+    row_specs: list[tuple[int, int, int, float]] = []
     for y in range(y0, y1 + 1):
+        if not (0 <= y < gx.shape[0]):
+            continue
         near = np.flatnonzero(np.abs(pv[:, 1] - y) < 1.5)
         if not len(near):
             continue
         xm = float(pv[near, 0][np.argmax(pv[near, 0] * d)])
         a, b = int(max(0, xm - half)), int(min(gx.shape[1] - 1, xm + half))
-        if b <= a or not (0 <= y < gx.shape[0]):
+        if b <= a:
             continue
-        seg = gx[y, a:b + 1]
-        j = int(np.argmax(seg))
-        if seg[j] < thr:
-            continue
-        pts.append((a + j + 0.5, y + 0.5))
-        model_x.append(xm)
-    if len(pts) < MIN_MATCHES:
+        row_specs.append((y, a, b, xm))
+
+    pts_list, model_x = _dp_track_contour(gx, eye_forbid, row_specs, thr)
+    if len(pts_list) < MIN_MATCHES:
         return None
-    pts = np.asarray(pts)
+    pts = np.asarray(pts_list)
     off = pts[:, 0] - np.asarray(model_x)
     med = np.array([np.median(off[max(0, i - 4):i + 5]) for i in range(len(off))])
     keep = np.abs(off - med) <= max(1.5, OUTLIER_FRAC * fh)
     pts = pts[keep]
     if len(pts) < MIN_MATCHES:
         return None
+    edge_weight = float(np.clip((ang - 24.0) / 22.0, 0.25, 1.0))
     obs = ProfileObs(view_id, (img.shape[1], img.shape[0]), d, pts, (y0, y1), np.zeros(1, bool),
-                     np.zeros(len(pts), bool), np.ones(len(pts), bool))
+                     np.zeros(len(pts), bool), np.ones(len(pts), bool), weight=edge_weight)
     return obs, pcam, (float(y0), float(y1))

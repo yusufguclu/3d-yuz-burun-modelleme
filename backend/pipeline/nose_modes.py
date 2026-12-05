@@ -14,11 +14,11 @@ from dataclasses import dataclass
 
 import numpy as np
 
-N_MODES = 25
-LAMBDA_ALPHA = 4.0        # mm² / α² (öncül)
-W_PROFILE = 1.0
+N_MODES = 50
+LAMBDA_ALPHA = 2.0        # mm² / α² (öncül)
+W_PROFILE = 1.3
 W_LANDMARK = 1.0
-ALPHA_MAX = 3.0           # |α_k| bu kadar (σ) ile sınırlı: burun makul kalır
+ALPHA_MAX = 4.5           # |α_k| bu kadar (σ) ile sınırlı: belirgin kemer ve uç da otursun
 
 
 @dataclass
@@ -65,8 +65,10 @@ def fit(verts: np.ndarray, modes: NoseModes, profiles: list, landmark_views: lis
     for it in range(iters + 1):
         v = apply(verts, modes, alpha)
         rows, rhs = [], []
-        prof_res = []
+        prof_res, prof_w = [], []
         for obs, cam, (y0, y1) in profiles:
+            w_obs = float(getattr(obs, "weight", 1.0))
+            w_p = np.sqrt(W_PROFILE * w_obs)
             pv = cam.project(v[modes.vertices])
             img = obs.contour[(obs.contour[:, 1] >= y0) & (obs.contour[:, 1] <= y1) & ~obs.border]
             for x, y in img:
@@ -76,14 +78,15 @@ def fit(verts: np.ndarray, modes: NoseModes, profiles: list, landmark_views: lis
                 j = near[np.argmax(pv[near, 0] * obs.direction)]       # bu satırdaki siluet köşesi
                 r_mm = (x - pv[j, 0]) * obs.direction * cam.mm_per_px
                 prof_res.append(r_mm)
+                prof_w.append(w_obs)
                 if it == iters:
                     continue
                 vid = modes.vertices[j]
                 X0 = v[vid][None]
                 p0 = cam.project(X0)[0, 0]
                 dx = np.array([(cam.project(X0 + eps * modes.basis[k, j][None])[0, 0] - p0) / eps for k in range(K)])
-                rows.append(np.sqrt(W_PROFILE) * dx * obs.direction * cam.mm_per_px)
-                rhs.append(np.sqrt(W_PROFILE) * r_mm)
+                rows.append(w_p * dx * obs.direction * cam.mm_per_px)
+                rhs.append(w_p * r_mm)
         lmk_res = []
         for cam, pts in landmark_views:
             P = (v[lmk_f[nose_l]] * lmk_b[nose_l][..., None]).sum(1)
@@ -106,8 +109,9 @@ def fit(verts: np.ndarray, modes: NoseModes, profiles: list, landmark_views: lis
                 for a_ in range(2):
                     rows.append(np.sqrt(W_LANDMARK) * J[a_] * mm[li])
                     rhs.append(np.sqrt(W_LANDMARK) * r[li, a_])
-        report[f"iter{it}"] = {"profile_mm_mean": float(np.mean(np.abs(prof_res))) if prof_res else None,
-                               "profile_mm_signed": float(np.mean(prof_res)) if prof_res else None,
+        w_sum = float(np.sum(prof_w)) if prof_w else 0.0
+        report[f"iter{it}"] = {"profile_mm_mean": float(np.average(np.abs(prof_res), weights=prof_w)) if w_sum > 0 else None,
+                               "profile_mm_signed": float(np.average(prof_res, weights=prof_w)) if w_sum > 0 else None,
                                "landmark_mm_mean": float(np.mean(lmk_res)) if lmk_res else None,
                                "alpha_norm": float(np.linalg.norm(alpha))}
         if it == iters or not rows:

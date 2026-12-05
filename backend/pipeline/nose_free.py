@@ -16,13 +16,13 @@ from pathlib import Path
 import numpy as np
 from scipy.sparse import coo_matrix
 
-LAMBDA_L = 10.0          # ölçüldü: 30 → düzgün ama az oturur, 1 → dikenli (düzgünlük 4,8 mm)
-LAMBDA_S = 0.05
-LAMBDA_M = 2.0
-W_PROFILE = 1.0
+LAMBDA_L = 6.0           # yumuşaklık cezası (yeni geniş maskeyle kemer/uç formunu korurken pürüzsüz kalır)
+LAMBDA_S = 0.03
+LAMBDA_M = 1.8
+W_PROFILE = 1.2
 W_LANDMARK = 1.0
-MAX_MM = 6.0
-ITERS = 4
+MAX_MM = 8.0
+ITERS = 5
 
 _NOSE_JSON = Path(__file__).resolve().parents[2] / "assets" / "nose_mask.json"
 
@@ -101,8 +101,10 @@ def fit(verts: np.ndarray, flame, profiles: list, landmark_views: list,
         D = (Wd * delta).reshape(n, 3)
         v = verts.copy()
         v[idx] += D
-        A_rows, b_rows, prof_res, lmk_res = [], [], [], []
+        A_rows, b_rows, prof_res, prof_w, lmk_res = [], [], [], [], []
         for obs, cam, (y0, y1) in profiles:
+            w_obs = float(getattr(obs, "weight", 1.0))
+            w_p = np.sqrt(W_PROFILE * w_obs)
             pv, J = _jac_profile(cam, v[idx])
             img = obs.contour[(obs.contour[:, 1] >= y0) & (obs.contour[:, 1] <= y1) & ~obs.border]
             for x, y in img:
@@ -112,10 +114,11 @@ def fit(verts: np.ndarray, flame, profiles: list, landmark_views: list,
                 j = near[np.argmax(pv[near, 0] * obs.direction)]
                 r = (x - pv[j, 0]) * obs.direction * cam.mm_per_px
                 prof_res.append(r)
+                prof_w.append(w_obs)
                 row = np.zeros(3 * n)
                 row[3 * j:3 * j + 3] = J[j, 0] * obs.direction * cam.mm_per_px * w[j]
-                A_rows.append(np.sqrt(W_PROFILE) * row)
-                b_rows.append(np.sqrt(W_PROFILE) * r)
+                A_rows.append(w_p * row)
+                b_rows.append(w_p * r)
         for cam, pts in landmark_views:
             P = (v[lmk_f[nose_l]] * lmk_b[nose_l][..., None]).sum(1)
             p0, Jl, z = _jac_cam(cam, P)
@@ -132,8 +135,9 @@ def fit(verts: np.ndarray, flame, profiles: list, landmark_views: list,
                     if row.any():
                         A_rows.append(np.sqrt(W_LANDMARK) * row)
                         b_rows.append(np.sqrt(W_LANDMARK) * r[li, a_])
-        report[f"iter{it}"] = {"profile_mm_mean": float(np.mean(np.abs(prof_res))) if prof_res else None,
-                               "profile_mm_signed": float(np.mean(prof_res)) if prof_res else None,
+        w_sum = float(np.sum(prof_w)) if prof_w else 0.0
+        report[f"iter{it}"] = {"profile_mm_mean": float(np.average(np.abs(prof_res), weights=prof_w)) if w_sum > 0 else None,
+                               "profile_mm_signed": float(np.average(prof_res, weights=prof_w)) if w_sum > 0 else None,
                                "landmark_mm_mean": float(np.mean(lmk_res)) if lmk_res else None,
                                "max_disp_mm": float(np.linalg.norm(D, axis=1).max() * 1000)}
         if it == ITERS or not A_rows:

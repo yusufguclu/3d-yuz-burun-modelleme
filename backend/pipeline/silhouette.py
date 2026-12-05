@@ -99,6 +99,7 @@ class ProfileObs:
     mask: np.ndarray             # (H, W) bool baş maskesi
     border: np.ndarray           # (N,) bool: kontur noktası kare kenarına değiyor (kadraj dışı olabilir)
     skin: np.ndarray | None = None  # (N,) bool: kontur noktası yüz teni (saç sınırı değil: perçem, sakal)
+    weight: float = 1.0          # bu profil gözleminin göreceli güven ağırlığı
 
 
 def observe(view_id: str, rgb: np.ndarray) -> ProfileObs:
@@ -238,7 +239,9 @@ def fit_profile_camera(obs: ProfileObs, verts: np.ndarray, faces: np.ndarray, no
         ok_pts &= obs.skin & ~near_hair
     allimg = obs.contour[ok_pts]
     yn0, yn1 = nose_y_band
-    top = min(glabella_y + 0.005, float(verts[nasion_vid, 1]) + 0.010)   # kaş üstü/perçem bölgesi hariç
+    # Genişletilmiş burun maskesi nasion'a kadar çıksa da hizalama ICP'si için kaş/alın bandını koru
+    yn1 = min(yn1, float(verts[nasion_vid, 1]) - 0.002)
+    top = min(glabella_y + 0.006, float(verts[nasion_vid, 1]) + 0.014)   # kaş üstü/perçem bölgesi hariç
     best = None
     for yaw in yaws:
         for pitch in pitches:
