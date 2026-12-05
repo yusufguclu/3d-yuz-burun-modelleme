@@ -16,7 +16,7 @@
             <div>
               <p class="wordmark"><span class="wordmark-mark">●</span> Burun simülasyonu</p>
               <h1 class="upload-title mt-6">Üç fotoğraftan, dokulu 3D yüz</h1>
-              <p class="upload-lede">Yüzün önden ve iki yandan (yaklaşık 45°) çekilmiş fotoğraflarını ekleyin. Profil fotoğrafları ve kısa bir baş çevirme videosu modeli daha da iyileştirir.</p>
+              <p class="upload-lede">Yüzün önden ve iki yandan (yaklaşık 45°) çekilmiş fotoğraflarını ya da başın yavaşça sağa sola çevrildiği kısa bir video ekleyin. Fotoğraflarla doku daha net olur; profil fotoğrafları modeli daha da iyileştirir.</p>
             </div>
             <button type="button" class="link-button" @click="generate(true)" :disabled="generating || checking">Şablonla dene</button>
           </header>
@@ -57,7 +57,7 @@
                           <div class="min-w-0">
                             <h3 class="font-bold" x-text="slot.label"></h3>
                             <p class="truncate text-sm" style="color: var(--muted)" :title="uploads[slot.id]?.file.name"
-                               x-text="uploads[slot.id]?.file.name ?? (slot.video ? 'İsteğe bağlı' : 'Bekleniyor')"></p>
+                               x-text="uploads[slot.id]?.file.name ?? (slot.video ? 'Fotoğrafların yerine de olur' : 'Bekleniyor')"></p>
                           </div>
                         </div>
                         <ul x-show="uploads[slot.id]?.warnings.length" class="mt-2 space-y-1 text-sm" style="color: #8A4B08">

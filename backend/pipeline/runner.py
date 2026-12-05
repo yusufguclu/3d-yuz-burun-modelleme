@@ -167,6 +167,12 @@ def run(views: list[View], ctx: Context) -> dict:
                         log.warning("video %d okunamadı: %s", v.index, exc)
                         ctx.warnings.append(qc.warn(
                             "video_unreadable", f"“{v.filename}” videosu okunamadı; video olmadan devam edildi."))
+            # Ön fotoğraf yoksa (yalnız video) videonun ön karesi dokuya da girsin; yoksa yüzün
+            # önü yalnız 45° karelerden boyanır. Ön fotoğraf varsa o daha net, kare yalnız noktalar için.
+            if not any(v.kind == "image" and v.slot == "front" and v.qc.get("face_found") for v in views):
+                for fv in frame_views:
+                    if fv.slot == "front" and "texture" not in fv.roles:
+                        fv.roles.append("texture")
             views.extend(frame_views)  # seçilen video kareleri A ve B'ye fotoğraf gibi gider
             ctx.debug["video_frames"] = len(frame_views)
 
