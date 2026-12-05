@@ -5,7 +5,7 @@ export const MEASUREMENTS = [
   { id: 'nasolabial_deg', label: 'Nazolabial açı', unit: '°' },
   { id: 'tip_projection_mm', label: 'Burun ucu çıkıklığı', unit: 'mm' },
   { id: 'nose_length_mm', label: 'Burun uzunluğu', unit: 'mm' },
-  { id: 'goode_ratio', label: 'Goode oranı', unit: '' },
+  { id: 'goode_ratio', label: 'Goode oranı', unit: '', digits: 2 },
   { id: 'alar_width_mm', label: 'Kanat genişliği', unit: 'mm' },
   { id: 'alar_base_width_mm', label: 'Kanat tabanı genişliği', unit: 'mm' },
 ]

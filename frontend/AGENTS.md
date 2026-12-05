@@ -86,6 +86,6 @@ Birim "°" ise JSON'da "deg". `measurements.before` ve `measurements.after` öl�
 - supratip · Uç üstü çukurluğu · mm ±2 · profil, çapraz · ek (pozitif değer −Z)
 
 ## Durum (güncel tut)
-Bitti: sahne, 6 görünüm (1–6 kısayol), GLB yükleme + sürükle-bırak, yan yana/perde/tek karşılaştırma, yüz ve burun kadrajı, deformasyon motoru, 12 araç, çoklu referans görünüm, geri al/ileri al/sıfırla, verify(), ölçüm çizgileri (F15), fark haritası (F16), pafta PNG/PDF (F17), dışa aktarma, köşe seçici, yükleme ekranı + /api/check yerleşimi + kronometre + mock, purge.
-Sırada: fotoğrafla örtüşme görünümü, mobil (F19).
+Bitti: sahne, 6 görünüm (1–6 kısayol), GLB yükleme + sürükle-bırak, yan yana/perde/tek karşılaştırma, yüz ve burun kadrajı, deformasyon motoru, 12 araç, çoklu referans görünüm, geri al/ileri al/sıfırla, verify(), ölçüm çizgileri (F15), fark haritası (F16), pafta PNG/PDF (F17), mobil düzen ve dokunma kontrolleri (F19), dışa aktarma, köşe seçici, yükleme ekranı + /api/check yerleşimi + kronometre + mock, purge.
+Sırada: fotoğrafla örtüşme görünümü.
 Kapılar: G1 19:30 uçtan uca · G2 01:00 F1–F12 tamam · G3 06:00 özellik dondurma.

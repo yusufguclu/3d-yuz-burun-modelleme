@@ -9,11 +9,11 @@ export function renderMeasurementLabels(viewer, guides, overlay, state) {
     const group = document.createElement('div')
     group.className = 'absolute inset-0'
     overlay.appendChild(group)
-    const labels = MEASUREMENTS.map(({ id, label, unit }) => {
+    const labels = MEASUREMENTS.map(({ id, label, unit, digits }) => {
       const element = document.createElement('span')
       element.className = 'absolute left-0 top-0 rounded bg-white/95 px-1.5 py-0.5 text-xs font-semibold whitespace-nowrap text-sky-900 shadow-sm'
       group.appendChild(element)
-      return { id, label, unit, element }
+      return { id, label, unit, digits, element }
     })
     return [side, { group, labels }]
   }))
@@ -27,7 +27,7 @@ export function renderMeasurementLabels(viewer, guides, overlay, state) {
       if (!pass?.clipWidth) continue
       group.style.clipPath = `inset(0 ${viewer.width - pass.clipX - pass.clipWidth}px 0 ${pass.clipX}px)`
       const placed = []
-      for (const { id, label, unit, element } of labels) {
+      for (const { id, label, unit, digits, element } of labels) {
         const line = guides.sides[side].get(id)
         const value = state.measurementValues[side][id]
         element.hidden = !line || !ids?.has(id) || !Number.isFinite(value)
@@ -39,7 +39,7 @@ export function renderMeasurementLabels(viewer, guides, overlay, state) {
           element.hidden = true
           continue
         }
-        const text = label + ' ' + formatMeasurement(value, unit)
+        const text = label + ' ' + formatMeasurement(value, unit, false, digits)
         if (element.textContent !== text) element.textContent = text
         const width = element.offsetWidth
         const height = element.offsetHeight

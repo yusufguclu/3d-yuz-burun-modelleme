@@ -2,7 +2,7 @@ import { Color, NoToneMapping, PerspectiveCamera, Scene, SRGBColorSpace, WebGLRe
 import { clone } from 'three/addons/utils/SkeletonUtils.js'
 import { addStudioLights, standardViewPosition, VIEWS } from './engine/scene.js'
 import { MEASUREMENTS } from './engine/measurements.js'
-import { formatMeasurement } from './measurementFormat.js'
+import { formatMeasurement, hasDisplayedDifference } from './measurementFormat.js'
 
 const WIDTH = 2806
 const HEIGHT = 1984
@@ -76,21 +76,22 @@ function drawMeasurements(ctx, x, y, width, values) {
   for (const [index, label] of ['Ölçüm', 'Öncesi', 'Sonrası', 'Fark'].entries()) {
     text(ctx, label, columns[index], y + 100, { size: 26, weight: 700, color: SECONDARY })
   }
-  for (const [index, { id, label, unit }] of MEASUREMENTS.entries()) {
+  for (const [index, { id, label, unit, digits }] of MEASUREMENTS.entries()) {
     const line = y + 151 + index * 51
     const before = values.before[id]
     const after = values.after[id]
     const difference = Number.isFinite(before) && Number.isFinite(after) ? after - before : null
     text(ctx, label, columns[0], line, { size: 26, maxWidth: columns[1] - columns[0] - 14 })
-    text(ctx, formatMeasurement(before, unit), columns[1], line, { size: 26 })
-    text(ctx, formatMeasurement(after, unit), columns[2], line, { size: 26 })
-    text(ctx, formatMeasurement(difference, unit, true), columns[3], line, { size: 26, weight: 700, color: ACCENT })
+    text(ctx, formatMeasurement(before, unit, false, digits), columns[1], line, { size: 26 })
+    text(ctx, formatMeasurement(after, unit, false, digits), columns[2], line, { size: 26 })
+    text(ctx, formatMeasurement(difference, unit, true, digits), columns[3], line,
+      { size: 26, weight: 700, color: hasDisplayedDifference(difference, digits) ? ACCENT : SECONDARY })
     ctx.fillStyle = BORDER
     ctx.fillRect(x + 24, line + 16, width - 48, 1)
   }
 }
 
-export function createPafta({ id, before, after, target, changes, measurements, date = new Date() }) {
+export function createPafta({ modelId, before, after, target, changes, measurements, date = new Date() }) {
   const canvas = document.createElement('canvas')
   canvas.width = WIDTH
   canvas.height = HEIGHT
@@ -99,7 +100,8 @@ export function createPafta({ id, before, after, target, changes, measurements, 
   ctx.fillRect(0, 0, WIDTH, HEIGHT)
   const dateLabel = new Intl.DateTimeFormat('tr-TR', { dateStyle: 'long', timeZone: 'Europe/Istanbul' }).format(date)
   text(ctx, '3D Burun Simülasyonu', MARGIN, 112, { size: 69, weight: 700 })
-  text(ctx, `Model ${id}  ·  ${dateLabel}`, WIDTH - MARGIN, 113,
+  const modelLabel = modelId ? `Model: ${modelId}` : 'FLAME şablonu'
+  text(ctx, `${modelLabel}  ·  ${dateLabel}`, WIDTH - MARGIN, 113,
     { size: 32, color: SECONDARY, align: 'right', maxWidth: 1230 })
   drawFrames(ctx, before, after, target)
 

@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Burun Simülasyonu</title>
   </head>
-  <body class="h-screen overflow-hidden bg-gray-100 text-gray-900">
+  <body class="h-dvh overflow-hidden bg-gray-100 text-gray-900">
     <div x-data="app" class="flex h-full flex-col">
 
       <main x-show="screen === 'upload'" x-cloak class="min-h-0 flex-1 overflow-y-auto bg-slate-50">
@@ -17,24 +17,28 @@
             </div>
             <a href="#editor" @click.prevent="generate(true)" :aria-disabled="generating || checking"
                :class="(generating || checking) && 'pointer-events-none opacity-50'"
-               class="text-sm font-medium text-blue-700 underline underline-offset-4">Şablonla devam et (test)</a>
+               class="inline-flex items-center text-sm font-medium text-blue-700 underline underline-offset-4">Şablonla devam et (test)</a>
           </header>
 
           <form @submit.prevent="generate()" :aria-busy="generating">
             <fieldset :disabled="generating || checking" class="space-y-5 disabled:opacity-65">
               <label for="upload-files" @dragover.prevent @drop.prevent="addUploads($event.dataTransfer.files)"
                      class="flex min-h-32 cursor-pointer flex-col items-center justify-center gap-2 rounded-xl border-2 border-dashed border-blue-300 bg-blue-50 px-4 py-5 text-center hover:border-blue-600 focus-within:border-blue-600">
-                <input id="upload-files" type="file" multiple class="sr-only" :accept="acceptFiles" @change="onUploadFile($event)" />
+                <input id="upload-files" type="file" multiple class="sr-only" :accept="mobileViewport ? 'image/*' : acceptFiles" @change="onUploadFile($event)" />
                 <svg class="size-7 text-blue-700" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
                   <path d="M12 16V4m-4 4 4-4 4 4M4 15v4a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-4" />
                 </svg>
-                <span class="font-semibold text-slate-900">Fotoğraf ve videolarınızı buraya bırakın</span>
-                <span class="text-sm text-slate-600">veya birden çok dosya seçin · JPG, PNG, HEIC, HEIF, WebP, MP4, MOV</span>
+                <span class="font-semibold text-slate-900" x-text="mobileViewport ? 'Fotoğraf seçin' : 'Fotoğraf ve videolarınızı buraya bırakın'"></span>
+                <span class="text-sm text-slate-600" x-text="mobileViewport ? 'Kameradan çekin veya galeriden seçin' : 'veya birden çok dosya seçin · JPG, PNG, HEIC, HEIF, WebP, MP4, MOV'"></span>
+              </label>
+              <label x-show="mobileViewport" class="flex min-h-11 cursor-pointer items-center justify-center rounded-lg border border-slate-300 bg-white px-4 text-sm font-medium text-slate-700 focus-within:border-blue-600">
+                Video seçin (isteğe bağlı)
+                <input type="file" class="sr-only" accept="video/mp4,video/quicktime,.mp4,.mov" @change="onUploadFile($event)" />
               </label>
               <template x-for="group in uploadGroups" :key="group.label">
                 <section :aria-label="group.label">
                   <h2 class="mb-2 font-semibold text-slate-800" x-text="group.label"></h2>
-                  <div class="grid gap-3 sm:grid-cols-3">
+                  <div class="grid gap-3 md:grid-cols-3">
                     <template x-for="slot in group.slots" :key="slot.id">
                       <div class="min-w-0 rounded-xl border bg-white p-3"
                            :class="swapFrom === slot.id ? 'border-blue-500 ring-1 ring-blue-500' : 'border-slate-200'">
@@ -133,7 +137,7 @@
 
       <div x-show="screen === 'editor'" x-cloak class="flex min-h-0 flex-1 flex-col">
       <!-- Üst bar -->
-      <header class="border-b border-gray-200 bg-white px-4 py-3 sm:px-5">
+      <header class="mobile-header shrink-0 border-b border-gray-200 bg-white px-3 py-2 md:px-5 md:py-3">
         <div class="flex flex-wrap items-center justify-between gap-3">
           <div class="flex flex-wrap items-center gap-x-3 gap-y-1">
             <h1 class="text-lg font-semibold">3D Burun Simülasyonu</h1>
@@ -173,7 +177,7 @@
             <li><span x-text="stage.label"></span> <span x-text="stage.seconds.toFixed(1) + ' sn'"></span></li>
           </template>
         </ul>
-        <ul x-show="modelWarnings.length" aria-label="Model uyarıları" class="mt-2 text-sm text-amber-800">
+        <ul x-show="modelWarnings.length" aria-label="Model uyarıları" class="mt-2 max-h-20 overflow-y-auto text-sm text-amber-800 md:max-h-none">
           <template x-for="(warning, index) in modelWarnings" :key="index"><li x-text="warning"></li></template>
         </ul>
         <p x-show="deleteNotice" role="status" class="mt-2 text-sm text-green-700" x-text="deleteNotice"></p>
@@ -181,10 +185,10 @@
         <p x-show="exportError" role="alert" class="mt-2 text-sm text-red-700" x-text="exportError"></p>
       </header>
 
-      <main class="flex min-h-0 flex-1 flex-col lg:flex-row">
+      <main class="flex min-h-0 min-w-0 flex-1 flex-col md:flex-row">
 
         <!-- 3D alan: ekranın en büyük kısmı -->
-        <section class="relative min-h-[50vh] flex-1"
+        <section class="mobile-viewport relative min-w-0 flex-1 overflow-hidden"
                  @pointerdown="startPick($event)" @pointermove="movePick($event)" @pointerup="finishPick($event)"
                  @pointercancel="cancelPick($event)"
                  @dragover.prevent="dragging = true"
@@ -202,25 +206,27 @@
 
           <div x-show="layout === 'split'" class="pointer-events-none absolute inset-0 grid grid-cols-2">
             <div class="border-r border-gray-400/60 pt-4 text-center">
-              <span class="rounded-lg bg-white/90 px-3 py-1 text-sm font-semibold">Öncesi</span>
+              <span class="rounded-lg bg-white/90 px-2 py-1 text-xs font-semibold md:px-3 md:text-sm">Öncesi</span>
             </div>
             <div class="pt-4 text-center">
-              <span class="rounded-lg bg-white/90 px-3 py-1 text-sm font-semibold">Sonrası</span>
+              <span class="rounded-lg bg-white/90 px-2 py-1 text-xs font-semibold md:px-3 md:text-sm">Sonrası</span>
             </div>
           </div>
-          <div x-show="layout !== 'split'" class="pointer-events-none absolute inset-x-4 top-4 flex justify-between gap-2 text-sm font-semibold">
-            <span x-show="layout === 'curtain'" class="rounded-lg bg-white/90 px-3 py-1">Öncesi</span>
-            <span class="ml-auto rounded-lg bg-white/90 px-3 py-1">Sonrası</span>
+          <div x-show="layout !== 'split'" class="pointer-events-none absolute inset-x-3 top-3 flex justify-between gap-2 text-xs font-semibold md:inset-x-4 md:top-4 md:text-sm">
+            <span x-show="layout === 'curtain'" class="rounded-lg bg-white/90 px-2 py-1 md:px-3">Öncesi</span>
+            <span class="ml-auto rounded-lg bg-white/90 px-2 py-1 md:px-3">Sonrası</span>
           </div>
+          <div x-show="layout === 'curtain'" x-cloak aria-hidden="true"
+               class="pointer-events-none absolute inset-y-0 z-10 w-px bg-slate-800/80 shadow-[0_0_0_1px_#ffffffa6]"
+               :style="{ left: (curtainPosition * 100) + '%' }"></div>
           <div x-show="layout === 'curtain'" x-cloak
-               class="absolute inset-y-0 z-10 flex w-9 -translate-x-1/2 touch-none cursor-ew-resize select-none items-center justify-center focus-visible:outline-2 focus-visible:outline-blue-700"
+               class="absolute top-1/2 z-10 flex size-11 -translate-x-1/2 -translate-y-1/2 touch-none cursor-ew-resize select-none items-center justify-center rounded-full focus-visible:outline-2 focus-visible:outline-blue-700 md:inset-y-0 md:h-auto md:translate-y-0"
                role="slider" tabindex="0" aria-label="Karşılaştırma perdesi" aria-valuemin="0" aria-valuemax="100"
-               :aria-valuenow="Math.round(curtainPosition * 100)" :style="{ left: (curtainPosition * 100) + '%' }"
+               :aria-valuenow="Math.round(curtainPosition * 100)" :style="{ left: 'clamp(22px, ' + (curtainPosition * 100) + '%, calc(100% - 22px))' }"
                @pointerdown.stop="startCurtain($event)" @pointermove.stop="moveCurtain($event)"
                @pointerup.stop="stopCurtain($event)" @pointercancel.stop="stopCurtain($event)"
                @lostpointercapture="stopCurtain($event)" @keydown.stop="stepCurtain($event)">
-            <div class="absolute inset-y-0 w-px bg-slate-800/80 shadow-[0_0_0_1px_#ffffffa6]"></div>
-            <div class="z-10 grid size-8 place-items-center rounded-full border border-slate-300 bg-white text-slate-800 shadow-sm" aria-hidden="true">
+            <div class="z-10 grid size-9 place-items-center rounded-full border border-slate-300 bg-white text-slate-800 shadow-sm" aria-hidden="true">
               <svg viewBox="0 0 24 24" class="size-4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                 <path d="m8 8-4 4 4 4m8-8 4 4-4 4M4 12h16" />
               </svg>
@@ -239,7 +245,7 @@
         </section>
 
         <!-- Sağ panel -->
-        <aside class="min-h-0 w-full flex-1 overflow-y-auto border-t border-gray-200 bg-white p-5 lg:w-96 lg:flex-none lg:border-l lg:border-t-0">
+        <aside class="mobile-tools min-h-0 min-w-0 w-full flex-1 overflow-x-hidden overflow-y-auto overscroll-y-contain border-t border-gray-200 bg-white p-3 md:w-80 md:flex-none md:border-l md:border-t-0 md:p-5 lg:w-96">
 
           <div class="mb-3 grid grid-cols-3 gap-2" role="group" aria-label="Karşılaştırma düzeni">
             <template x-for="mode in layouts" :key="mode.id">
@@ -262,9 +268,11 @@
                 <template x-for="row in measurementRows" :key="row.id">
                   <tr class="border-b border-gray-100">
                     <th class="p-1.5 font-medium" scope="row" x-text="row.label"></th>
-                    <td class="whitespace-nowrap p-1.5" x-text="formatMeasurement(measurementValues.before[row.id], row.unit)"></td>
-                    <td class="whitespace-nowrap p-1.5" x-text="formatMeasurement(measurementValues.after[row.id], row.unit)"></td>
-                    <td class="whitespace-nowrap p-1.5 font-medium text-sky-800" x-text="formatMeasurement(measurementDifference(row.id), row.unit, true)"></td>
+                    <td class="whitespace-nowrap p-1.5" x-text="formatMeasurement(measurementValues.before[row.id], row.unit, false, row.digits)"></td>
+                    <td class="whitespace-nowrap p-1.5" x-text="formatMeasurement(measurementValues.after[row.id], row.unit, false, row.digits)"></td>
+                    <td class="whitespace-nowrap p-1.5 font-medium"
+                        :class="hasDisplayedDifference(measurementDifference(row.id), row.digits) ? 'text-sky-800' : 'text-gray-500'"
+                        x-text="formatMeasurement(measurementDifference(row.id), row.unit, true, row.digits)"></td>
                   </tr>
                 </template>
               </tbody>
@@ -350,7 +358,7 @@
             <button type="button" x-show="noseGroups.length && info.vertexCount" @click="verifyNose()"
                     class="mt-2 w-full rounded-lg bg-gray-100 px-3 py-2 text-sm font-medium hover:bg-gray-200">Doğrulama</button>
             <div x-show="verification.length" class="mt-2 overflow-x-auto">
-              <table class="w-full text-left text-xs tabular-nums">
+              <table class="verification-table w-full text-left text-xs tabular-nums">
                 <thead class="text-gray-600">
                   <tr><th class="p-1" scope="col">Araç</th><th class="p-1" scope="col">Beklenen</th><th class="p-1" scope="col">Ölçülen</th><th class="p-1" scope="col">Hata</th><th class="p-1" scope="col">max_dönüş</th><th class="p-1" scope="col">Ters dönen</th><th class="p-1" scope="col">Glabella / üst dudak</th></tr>
                 </thead>
@@ -358,12 +366,12 @@
                   <template x-for="row in verification" :key="row.tool_id">
                     <tr class="border-t border-gray-200" :class="row.ok ? 'bg-green-50 text-green-800' : 'bg-amber-50 text-amber-900'">
                       <th class="p-1 font-medium" scope="row" x-text="row.name"></th>
-                      <td class="whitespace-nowrap p-1" x-text="row.beklenen.toFixed(2) + ' ' + row.unit"></td>
-                      <td class="whitespace-nowrap p-1" x-text="Number.isFinite(row.ölçülen) ? row.ölçülen.toFixed(2) + ' ' + row.unit : 'Ölçülemedi'"></td>
-                      <td class="whitespace-nowrap p-1" x-text="Number.isFinite(row.hata) ? row.hata.toFixed(3) + ' ' + row.unit : '—'"></td>
-                      <td class="whitespace-nowrap p-1" x-text="row.max_dönüş.toFixed(1) + '°'"></td>
-                      <td class="p-1" x-text="row.ters_dönen"></td>
-                      <td class="whitespace-nowrap p-1"
+                      <td data-label="Beklenen" class="whitespace-nowrap p-1" x-text="row.beklenen.toFixed(2) + ' ' + row.unit"></td>
+                      <td data-label="Ölçülen" class="whitespace-nowrap p-1" x-text="Number.isFinite(row.ölçülen) ? row.ölçülen.toFixed(2) + ' ' + row.unit : 'Ölçülemedi'"></td>
+                      <td data-label="Hata" class="whitespace-nowrap p-1" x-text="Number.isFinite(row.hata) ? row.hata.toFixed(3) + ' ' + row.unit : '—'"></td>
+                      <td data-label="max_dönüş" class="whitespace-nowrap p-1" x-text="row.max_dönüş.toFixed(1) + '°'"></td>
+                      <td data-label="Ters dönen" class="p-1" x-text="row.ters_dönen"></td>
+                      <td data-label="Glabella / üst dudak" class="whitespace-nowrap p-1"
                           x-text="Object.values(row.protection_mm).every(Number.isFinite) ? Object.values(row.protection_mm).map(mm => mm.toFixed(3)).join(' / ') + ' mm' : 'Ölçülemedi'"></td>
                     </tr>
                   </template>
@@ -374,7 +382,7 @@
 
           <h2 class="mb-3 text-sm font-semibold uppercase tracking-wide text-gray-500">Model</h2>
           <div class="mb-4 space-y-1 rounded-lg bg-gray-50 p-3 text-sm">
-            <div class="flex justify-between"><span class="text-gray-500">Kaynak</span><span x-text="info.name"></span></div>
+            <div class="flex justify-between gap-2"><span class="text-gray-500">Kaynak</span><span class="min-w-0 break-all text-right" x-text="info.name"></span></div>
             <div class="flex justify-between">
               <span class="text-gray-500">Vertex sayısı</span>
               <span :class="info.vertexCount === 5023 ? 'text-green-700 font-semibold' : ''" x-text="info.vertexCount"></span>
@@ -383,9 +391,9 @@
             <div class="flex justify-between"><span class="text-gray-500">Boyut</span><span x-text="info.sizeMm + ' mm'"></span></div>
           </div>
 
-          <label class="block cursor-pointer rounded-lg border-2 border-dashed border-gray-300 p-4 text-center text-sm text-gray-600 hover:border-blue-400">
+          <label class="block cursor-pointer rounded-lg border-2 border-dashed border-gray-300 p-4 text-center text-sm text-gray-600 hover:border-blue-400 focus-within:border-blue-600">
             GLB dosyası seç (test için)
-            <input type="file" accept=".glb,.gltf" class="hidden" @change="onFile($event)" />
+            <input type="file" accept=".glb,.gltf" class="sr-only" @change="onFile($event)" />
           </label>
         </aside>
       </main>

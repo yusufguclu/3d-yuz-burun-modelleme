@@ -1,9 +1,15 @@
-const decimal = new Intl.NumberFormat('tr-TR', { minimumFractionDigits: 1, maximumFractionDigits: 1 })
+const decimals = [1, 2].map(digits => new Intl.NumberFormat('tr-TR', {
+  minimumFractionDigits: digits, maximumFractionDigits: digits,
+}))
 
-export function formatMeasurement(value, unit, difference = false) {
+export function hasDisplayedDifference(value, digits = 1) {
+  return Number.isFinite(value) && Math.abs(value) >= 0.5 / 10 ** digits
+}
+
+export function formatMeasurement(value, unit, difference = false, digits = 1) {
   if (!Number.isFinite(value)) return '—'
-  const rounded = Math.round(Math.abs(value) * 10) / 10
-  const sign = rounded && value < 0 ? '−' : difference && rounded ? '+' : ''
+  const nonzero = hasDisplayedDifference(value, digits)
+  const sign = nonzero && value < 0 ? '−' : difference && nonzero ? '+' : ''
   const suffix = unit === '°' ? unit : unit ? ' ' + unit : ''
-  return sign + decimal.format(rounded) + suffix
+  return sign + decimals[digits - 1].format(Math.abs(value)) + suffix
 }

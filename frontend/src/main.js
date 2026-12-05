@@ -8,7 +8,7 @@ import { downloadFile, downloadJson, exportGlb, exportObj, exportTexture, makeCh
 import { renderPickerLabels } from './pickerLabels.js'
 import { MEASUREMENTS, ModelMeasurements } from './engine/measurements.js'
 import { MeasurementGuides } from './engine/measurementGuides.js'
-import { formatMeasurement } from './measurementFormat.js'
+import { formatMeasurement, hasDisplayedDifference } from './measurementFormat.js'
 import { renderMeasurementLabels } from './measurementLabels.js'
 import { check, reconstruct, purge, outputPath } from './api.js'
 import { MOCK_API } from './config.js'
@@ -44,6 +44,7 @@ const layouts = [
   { id: 'curtain', label: 'Perde' },
   { id: 'single', label: 'Tek' },
 ]
+const mobileViewport = window.matchMedia('(width < 768px)')
 const debugPicker = new URLSearchParams(window.location.search).get('debug') === 'picker'
 const photoExtensions = /\.(jpg|jpeg|png|heic|heif|webp)$/i
 const videoExtensions = /\.(mp4|mov)$/i
@@ -117,6 +118,7 @@ Alpine.data('app', () => ({
   modelWarnings: [],
   modelId: null,
   exportModelId: '',
+  paftaModelId: null,
   exporting: false,
   exportError: '',
   deleting: false,
@@ -124,12 +126,15 @@ Alpine.data('app', () => ({
   deleteError: '',
   views: VIEWS,
   layouts,
-  layout: 'split',
+  mobileViewport: mobileViewport.matches,
+  layout: mobileViewport.matches ? 'curtain' : 'split',
+  layoutChosen: false,
   differenceMapOn: false,
   measurementsVisible: false,
   measurementRows: MEASUREMENTS,
   measurementValues: { before: {}, after: {} },
   formatMeasurement,
+  hasDisplayedDifference,
   curtainPosition: 0.5,
   framing: 'face',
   autoCamera: true,
@@ -167,11 +172,18 @@ Alpine.data('app', () => ({
 
   init() {
     this.loadNoseConfig()
+    mobileViewport.addEventListener('change', event => {
+      this.mobileViewport = event.matches
+      if (this.layoutChosen) return
+      this.layout = event.matches ? 'curtain' : 'split'
+      viewer?.setLayout(this.layout)
+    })
   },
 
   ensureViewer() {
     if (viewer) return
     viewer = new Viewer(document.getElementById('viewer'))
+    viewer.setLayout(this.layout)
     window.viewer = viewer // tarayıcı konsolundan test için
     let drawPickerLabels = () => {}
     if (this.debugPicker) {
@@ -338,6 +350,7 @@ Alpine.data('app', () => ({
       if (result?.model_json_url && !metadata) this.modelWarnings.push('Model ölçümleri okunamadı. Varsayılan çapalar kullanılabilir.')
       this.modelId = result?.model_id ?? null
       this.exportModelId = result?.model_id ?? viewer.model.name ?? 'model'
+      this.paftaModelId = MOCK_API || template ? null : this.modelId
     } catch (error) {
       this.screen = 'upload'
       this.uploadError = error.message || '3D model oluşturulamadı. Lütfen tekrar deneyin.'
@@ -359,6 +372,7 @@ Alpine.data('app', () => ({
     this.modelWarnings = []
     this.modelId = null
     this.exportModelId = ''
+    this.paftaModelId = null
     this.deleteNotice = ''
     this.deleteError = ''
     this.screen = 'upload'
@@ -555,6 +569,7 @@ Alpine.data('app', () => ({
   },
 
   setLayout(layout) {
+    this.layoutChosen = true
     viewer.setLayout(layout)
     this.layout = viewer.layout
   },
@@ -572,15 +587,19 @@ Alpine.data('app', () => ({
     if (curtainDrag || event.button !== 0) return
     const handle = event.currentTarget
     handle.setPointerCapture(event.pointerId)
-    curtainDrag = { id: event.pointerId, enabled: viewer.controls.enabled }
+    curtainDrag = {
+      id: event.pointerId,
+      enabled: viewer.controls.enabled,
+      startX: event.clientX,
+      position: this.curtainPosition,
+    }
     viewer.controls.enabled = false
-    this.moveCurtain(event)
   },
 
   moveCurtain(event) {
     if (curtainDrag?.id !== event.pointerId) return
-    const { left, width } = viewer.container.getBoundingClientRect()
-    if (width) this.setCurtain((event.clientX - left) / width)
+    const { width } = viewer.container.getBoundingClientRect()
+    if (width) this.setCurtain(curtainDrag.position + (event.clientX - curtainDrag.startX) / width)
   },
 
   stopCurtain(event) {
@@ -641,7 +660,7 @@ Alpine.data('app', () => ({
         this.refreshMeasurements()
         const extension = format === 'sheet-pdf' ? 'pdf' : 'png'
         const sheet = createPafta({
-          id, before: viewer.beforeModel, after: viewer.model, target: this.framingTarget('face'),
+          modelId: this.paftaModelId, before: viewer.beforeModel, after: viewer.model, target: this.framingTarget('face'),
           changes: viewer.noseDeformer?.getChanges() ?? {}, measurements: Alpine.raw(this.measurementValues),
         })
         const file = await encodePafta(sheet, extension)
@@ -673,6 +692,7 @@ Alpine.data('app', () => ({
       await viewer.loadGLB(file)
       this.info = { ...viewer.info(), name: file.name }
       this.exportModelId = file.name.replace(/\.[^.]+$/, '')
+      this.paftaModelId = null
       this.currentView = 'front'
       this.status = `${file.name} yüklendi`
     } catch (e) {
