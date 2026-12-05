@@ -1,6 +1,8 @@
 """BURUN İNCE AYARI — Kişi A'nın giriş noktası (PLAN 6. bölüm Faz 2 madde 2–5).
 
 Akış: oturtmadan (fit.py) sonra, dokudan önce çağrılır; güvenli modda çağrılmaz.
+0. ±45° burun konturu (nose_edges.py): zorunlu çapraz fotoğraflarda burnun yanağa karşı dış çizgisi, kenar
+   tabanlı (zorunlu üç fotoğrafla da çalışır). Anahtar BURUN_NOSE_EDGES=0.
 1. Profil kaynakları: `roles` içinde "silhouette" olan görünümler (±90° fotoğraf, videonun yüzsüz profil
    adayı ya da |yaw| ≥ 60° karesi). Baş maskesi (segmentasyon) → ön kontur. Kontur burun bölgesinde kare
    kenarına değiyorsa (kadraj dışı) görünüm atlanır.
@@ -98,12 +100,30 @@ def refine_nose(geometry: Geometry, views: list[View], ctx: Context) -> Geometry
             rep["profiles"].append({"view": vid, "yaw": cam.yaw, "pitch": cam.pitch, "cam_mm": round(cam_mm, 2)})
         except Exception as exc:  # tek görünüm akışı durdurmasın
             rep["profiles"].append({"view": vid, "skip": f"{type(exc).__name__}: {exc}"})
+    # ±45° burun konturu: oturtma kamerası olan çapraz görünümler (zorunlu üç fotoğrafla da çalışır)
+    by_index = {v.index: v for v in views}
+    if os.environ.get("BURUN_NOSE_EDGES", "1") != "0":
+        from . import nose_edges
+
+        for cam in geometry.cameras:
+            v = by_index.get(cam.get("view_index"))
+            if v is None or v.image is None or v.landmarks is None or "silhouette" in (v.roles or []):
+                continue
+            vid = f"{v.slot or 'view'}#{v.index}"
+            try:
+                lm = np.asarray(v.landmarks)
+                face_h = float(np.ptp(lm[:, 1]) * cam["height"])
+                res = nose_edges.side_contour(vid, v.image, cam, verts, nose_idx, an["pronasale"], an["nasion"], face_h)
+                if res is not None:
+                    profiles.append(res)
+                    rep["profiles"].append({"view": vid, "kind": "kenar", "angle": round(res[1].yaw, 1), "points": int(len(res[0].contour))})
+            except Exception as exc:
+                rep["profiles"].append({"view": vid, "kind": "kenar", "skip": f"{type(exc).__name__}: {exc}"})
     if not profiles:
-        rep["reason"] = "kullanılabilir profil görüntüsü yok"
+        rep["reason"] = "kullanılabilir profil ya da çapraz burun konturu yok"
         rep["ms"] = round((time.perf_counter() - t0) * 1000, 1)
         return geometry
 
-    by_index = {v.index: v for v in views}
     lviews = []
     for cam in geometry.cameras:
         v = by_index.get(cam.get("view_index"))
