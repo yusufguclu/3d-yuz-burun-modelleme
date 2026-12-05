@@ -33,15 +33,15 @@ def slot_from_yaw(yaw: float) -> tuple[str, dict | None]:
         return "front", None
     if a < config.YAW_DIAGONAL_MIN:  # 15–25 ara bölge: en yakına ata
         mid = (config.YAW_FRONT_MAX + config.YAW_DIAGONAL_MIN) / 2
-        slot = "front" if a < mid else f"{side}45"
+        slot = "front" if a < mid else f"{side}_45"
         return slot, warn(
             "angle_between",
             "Baş açısı ön ile çapraz arasında kaldı. Ön fotoğrafta kameraya tam bakın, "
             "çapraz fotoğrafta başınızı biraz daha çevirin.",
         )
     if a <= config.YAW_DIAGONAL_MAX:
-        return f"{side}45", None
-    return f"{side}90", None
+        return f"{side}_45", None
+    return f"{side}_90", None
 
 
 def _face_crop(rgb: np.ndarray, face: landmarks.Face) -> np.ndarray:

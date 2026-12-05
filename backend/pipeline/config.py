@@ -35,15 +35,26 @@ VIDEO_EXTS = {".mov", ".mp4", ".m4v"}
 LANDMARK_MAX_SIDE = 1280
 
 # --- Yuvalar ---------------------------------------------------------------
-SLOTS = ["front", "right45", "left45", "right90", "left90", "video"]
+SLOTS = ["front", "right_45", "left_45", "right_90", "left_90", "video"]
 SLOT_LABELS_TR = {
     "front": "Ön",
-    "right45": "Sağ 45°",
-    "left45": "Sol 45°",
-    "right90": "Sağ 90° (profil)",
-    "left90": "Sol 90° (profil)",
+    "right_45": "Sağ 45°",
+    "left_45": "Sol 45°",
+    "right_90": "Sağ 90° (profil)",
+    "left_90": "Sol 90° (profil)",
     "video": "Video",
 }
+# Eski yazımlar da kabul edilir (right45 → right_45 vb.).
+SLOT_ALIASES = {s.replace("_", ""): s for s in SLOTS if "_" in s}
+
+
+def normalize_slot(value: str | None) -> str | None:
+    if value is None:
+        return None
+    v = str(value).strip().lower().replace("-", "_")
+    if not v or v in ("null", "none"):
+        return None
+    return SLOT_ALIASES.get(v, v)
 
 # Yaw eşikleri (derece, mutlak değer). 15–25 arası "ara bölge": en yakın yuvaya
 # atanır ve uyarı döner.
@@ -53,7 +64,7 @@ YAW_DIAGONAL_MAX = 60.0  # bunun üstü profil (90)
 
 # SAĞ-SOL İŞARETİ — TEK YER BURASI.
 # Ham yaw MediaPipe dönüşüm matrisinden gelir: atan2(R[0,2], R[2,2]).
-# YAW_SIGN ile çarpıldıktan sonra POZİTİF yaw = "sağ" yuvaları (right45/right90).
+# YAW_SIGN ile çarpıldıktan sonra POZİTİF yaw = "sağ" yuvaları (right_45/right_90).
 # "Sağ" = kişinin KENDİ sağı (kişi başını kendi sağına çevirir; kamera sol yanağı görür).
 # DOĞRULANDI (5 Ara, gerçek fotoğraf): kişi kendi sağına dönünce ham yaw −46,5° çıktı,
 # bu yüzden işaret −1. "Sağ"ın anlamı ekipçe değişirse yalnız bu sayı +1 yapılır.

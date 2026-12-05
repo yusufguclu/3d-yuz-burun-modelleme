@@ -69,7 +69,7 @@ def _frame_views(video: View, selected: list[dict], start: int) -> list[View]:
             elif abs(yaw) >= config.YAW_FRONT_MAX:
                 fv.roles.append("texture")
         else:  # yüzsüz profil adayı
-            fv.slot = f"{e['side']}90"
+            fv.slot = f"{e['side']}_90"
             fv.roles.append("silhouette")
         out.append(fv)
     return out
@@ -132,7 +132,7 @@ def run(views: list[View], ctx: Context) -> dict:
                     if v.slot is None and res.get("slot_guess"):
                         v.slot, v.slot_source = res["slot_guess"], "auto"
                     v.roles = (["landmarks"] if res.get("face_found") else []) + ["texture"]
-                    if v.slot in ("right90", "left90"):
+                    if v.slot in ("right_90", "left_90"):
                         v.roles.append("silhouette")
                 elif v.kind == "video":
                     v.slot, v.slot_source = "video", v.slot_source or "auto"
@@ -173,7 +173,7 @@ def run(views: list[View], ctx: Context) -> dict:
                             f"{n} fotoğraf aynı açıda görünüyor ({config.SLOT_LABELS_TR[slot]}). "
                             "Gerekirse yuvaları elle düzeltin."))
                 frame_slots = {v.slot for v in views if v.kind == "frame" and v.qc.get("face_found")}
-                for slot in ("right45", "left45"):
+                for slot in ("right_45", "left_45"):
                     if slot not in seen and slot not in frame_slots:
                         ctx.warnings.append(qc.warn(
                             f"missing_{slot}", f"{config.SLOT_LABELS_TR[slot]} fotoğrafı yok; burun derinliği daha az doğru olabilir."))

@@ -15,7 +15,7 @@ class View:
     filename: str                    # istemcinin verdiği ad: YALNIZ gösterim için, yol kurmada kullanılmaz
     path: Path                       # sunucudaki güvenli yol (workspace/uploads/{id}/NN.ext)
     kind: str                        # "image" | "video" | "frame" (videodan seçilmiş kare)
-    slot: str | None = None          # front, right45, left45, right90, left90, video
+    slot: str | None = None          # front, right_45, left_45, right_90, left_90, video
     slot_source: str | None = None   # "manual" | "auto" | "video"
     # Yalnız kind == "frame": hangi videodan, kaçıncı saniye, hangi işe yarar.
     parent_index: int | None = None

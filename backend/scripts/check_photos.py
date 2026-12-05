@@ -1,7 +1,7 @@
 """Kendi fotoğraflarınızla yaw / yuva / boyut kontrolü — YALNIZ sayısal çıktı.
 
 Görüntü göstermez, hiçbir yere göndermez. Sağ-sol işaretini (config.YAW_SIGN) doğrulamak için:
-kişinin KENDİ sağına döndüğü fotoğrafta slot 'right45' çıkmalı; ters çıkarsa YAW_SIGN'ı değiştirin.
+kişinin KENDİ sağına döndüğü fotoğrafta slot 'right_45' çıkmalı; ters çıkarsa YAW_SIGN'ı değiştirin.
 
 Kullanım (backend/ klasöründe):
     .venv\\Scripts\\python scripts\\check_photos.py ..\\data\\kisi1\\*.HEIC ..\\data\\kisi1\\video.MOV

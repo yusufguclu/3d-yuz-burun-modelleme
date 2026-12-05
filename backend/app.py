@@ -53,7 +53,21 @@ class ApiError(Exception):
 
 
 def _err(status: int, code: str, message: str, **extra) -> JSONResponse:
-    return JSONResponse(status_code=status, content={"error": message, "code": code, **extra})
+    # Ön yüz (C) mesajı `detail` alanından okur; `error` geriye uyumluluk için.
+    return JSONResponse(status_code=status, content={"detail": message, "error": message, "code": code, **extra})
+
+
+def _texts(warnings: list) -> list[str]:
+    """Ön yüz uyarıları düz metin listesi olarak bekler; kodlar `warning_details`'ta kalır."""
+    return [w["message"] if isinstance(w, dict) else str(w) for w in warnings or []]
+
+
+def _client_shape(d: dict) -> dict:
+    """warnings → düz metin; ayrıntı warning_details'a."""
+    if "warnings" in d:
+        d["warning_details"] = d["warnings"]
+        d["warnings"] = _texts(d["warnings"])
+    return d
 
 
 # --- Temizlik ----------------------------------------------------------------
@@ -159,32 +173,40 @@ def _save_upload(upload: UploadFile, dst_dir: Path, index: int) -> View:
         while chunk := upload.file.read(1024 * 1024):
             size += len(chunk)
             if size > MAX_UPLOAD_BYTES:
-                raise ApiError(413, "too_large", f"“{name}” çok büyük (en çok {MAX_UPLOAD_BYTES // 2**20} MB).")
+                raise ApiError(400, "too_large", f"“{name}” çok büyük (en çok {MAX_UPLOAD_BYTES // 2**20} MB).")
             f.write(chunk)
     if kind == "unknown":
         try:
             io.load_image(dst)
             kind = "image"
         except Exception:
-            raise ApiError(415, "unsupported",
+            raise ApiError(400, "unsupported",
                            f"“{name}” desteklenmeyen bir dosya. Fotoğraf (HEIC, JPG, PNG, WEBP) ya da video (MOV, MP4) yükleyin.")
     return View(index=index, filename=name[:200], path=dst, kind=kind)
 
 
 def _parse_slots(raw: str | None, n: int) -> list[str | None]:
-    """slots: dosya sırasıyla JSON liste ["front", null, ...] ya da virgüllü metin."""
+    """Elle yuvalar. Kabul edilen biçimler:
+    - manual_slots (C'nin ön yüzü): JSON nesne {"0": "front", "2": "left_45"} (anahtar = dosya sırası)
+    - JSON liste ["front", null, ...] ya da virgüllü metin "front,,left_45"
+    """
     if not raw:
         return [None] * n
     try:
         vals = json.loads(raw)
-        if not isinstance(vals, list):
-            raise ValueError
     except ValueError:
         vals = [s.strip() or None for s in raw.split(",")]
+    if isinstance(vals, dict):
+        try:
+            vals = {int(k): v for k, v in vals.items()}
+        except (TypeError, ValueError):
+            raise ApiError(400, "bad_slot", "Elle yuva bilgisi okunamadı.")
+        vals = [vals.get(i) for i in range(n)]
+    if not isinstance(vals, list):
+        raise ApiError(400, "bad_slot", "Elle yuva bilgisi okunamadı.")
     out: list[str | None] = []
     for i in range(n):
-        s = vals[i] if i < len(vals) else None
-        s = s or None
+        s = config.normalize_slot(vals[i] if i < len(vals) else None)
         if s is not None and s not in config.SLOTS:
             raise ApiError(400, "bad_slot", f"Bilinmeyen yuva: {s}. Geçerli yuvalar: {', '.join(config.SLOTS)}")
         out.append(s)
@@ -210,6 +232,7 @@ def health():
 @app.post("/api/check")
 def check(file: UploadFile = File(...), slot: str | None = Form(None)):
     """Tek dosya: yuva tahmini, yaw, uyarılar. Dosya iş bitince silinir."""
+    slot = config.normalize_slot(slot)
     if slot is not None and slot not in config.SLOTS:
         raise ApiError(400, "bad_slot", f"Bilinmeyen yuva: {slot}")
     t0 = time.perf_counter()
@@ -222,7 +245,7 @@ def check(file: UploadFile = File(...), slot: str | None = Form(None)):
             try:
                 rgb = io.load_image(view.path)
             except Exception:
-                raise ApiError(415, "unreadable", f"“{view.filename}” açılamadı. Dosya bozuk ya da desteklenmiyor olabilir.")
+                raise ApiError(400, "unreadable", f"“{view.filename}” açılamadı. Dosya bozuk ya da desteklenmiyor olabilir.")
             t_dec = time.perf_counter()
             res = qc.analyze_image(rgb, slot_hint=slot)
             res.pop("_face", None)
@@ -233,17 +256,18 @@ def check(file: UploadFile = File(...), slot: str | None = Form(None)):
                 video = qc.analyze_video(view.path, fps=2.0, max_frames=60)
             except Exception:
                 log.exception("video okunamadı")
-                raise ApiError(415, "unreadable", f"“{view.filename}” videosu açılamadı.")
+                raise ApiError(400, "unreadable", f"“{view.filename}” videosu açılamadı.")
             res = {"width": video.pop("width"), "height": video.pop("height"),
                    "face_found": video["with_face"] > 0, "face_count": None,
                    "slot_guess": "video", "yaw": None, "pitch": None, "roll": None,
                    "blocking": False, "error": None, "warnings": video.pop("warnings"), "metrics": {}}
         t_end = time.perf_counter()
-        return {
+        return _client_shape({
             "filename": view.filename,
             "kind": view.kind,
             "slot_hint": slot,
             **res,
+            "slot": res.get("slot_guess"),  # C'nin okuduğu ad; slot_guess ile aynı
             "slot_label": config.SLOT_LABELS_TR.get(res.get("slot_guess") or "", None),
             "video": video,
             "timings_ms": {
@@ -252,7 +276,7 @@ def check(file: UploadFile = File(...), slot: str | None = Form(None)):
                 "analyze": round((t_end - t_dec) * 1000, 1),
                 "total": round((t_end - t0) * 1000, 1),
             },
-        }
+        })
     finally:
         shutil.rmtree(tmp_dir, ignore_errors=True)
 
@@ -260,13 +284,17 @@ def check(file: UploadFile = File(...), slot: str | None = Form(None)):
 @app.post("/api/reconstruct")
 def reconstruct(
     files: list[UploadFile] = File(...),
+    manual_slots: str | None = Form(None),
     slots: str | None = Form(None),
     safe_mode: bool | None = Form(None),
 ):
-    """Tüm dosyalar (herhangi sırada) → outputs/{id}/model.glb + model.json."""
+    """Tüm dosyalar (herhangi sırada) → outputs/{id}/model.glb + model.json.
+
+    manual_slots (C): {"dosya sırası": "yuva"}; slots: eski liste biçimi.
+    """
     if not files:
         raise ApiError(400, "no_files", "Hiç dosya gelmedi.")
-    manual = _parse_slots(slots, len(files))
+    manual = _parse_slots(manual_slots or slots, len(files))
     model_id = uuid.uuid4().hex
     ctx = Context(
         model_id=model_id,
@@ -290,11 +318,21 @@ def reconstruct(
                 result = runner.run(views, ctx)
             except runner.BlockingError as exc:
                 shutil.rmtree(ctx.out_dir, ignore_errors=True)
-                raise ApiError(422, "no_front_face", str(exc), blocking=True, warnings=ctx.warnings)
-            result["stage_times_ms"] = {"upload": upload_ms, **result["stage_times_ms"]}
+                raise ApiError(400, "no_front_face", str(exc), blocking=True,
+                               warnings=_texts(ctx.warnings), warning_details=ctx.warnings)
+            ms = {"upload": upload_ms, **result["stage_times_ms"]}
+            result["stage_times_ms"] = ms
+            # C'nin beklediği: saniye, kendi etiket anahtarlarıyla (check = yükleme + girdi)
+            sec = {"check": ms.get("upload", 0) + ms.get("input", 0)}
+            for k in ("landmarks", "geometry", "texture", "export"):
+                sec[k] = ms.get(k, 0)
+            sec["total"] = upload_ms + result["total_ms"]
+            result["stage_times"] = {k: round(v / 1000.0, 3) for k, v in sec.items()}
+            for v in result["views"]:
+                _client_shape(v)
             log.info("model %s: %s, %.0f ms, %d uyarı", model_id[:8], result["geometry_source"],
                      result["total_ms"], len(result["warnings"]))
-            return result
+            return _client_shape(result)
         except ApiError:
             shutil.rmtree(ctx.out_dir, ignore_errors=True)
             raise

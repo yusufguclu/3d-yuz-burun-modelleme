@@ -51,20 +51,20 @@ ipconfig                                       # hotspot bağdaştırıcısında
 ## API
 
 Hatalar her zaman `{"error": "<Türkçe mesaj>", "code": "<kod>"}` biçiminde döner.
-Yuva kimlikleri: `front`, `right45`, `left45`, `right90`, `left90`, `video`.
+Yuva kimlikleri: `front`, `right_45`, `left_45`, `right_90`, `left_90`, `video`.
 
 | Uç | Girdi (multipart) | Çıktı |
 | --- | --- | --- |
 | `GET /api/health` | — | sürüm, güvenli mod, landmarker/şablon/dist durumu, yuva listesi |
-| `POST /api/check` | `file`, isteğe bağlı `slot` (kullanıcının koyduğu yuva) | `slot_guess`, `yaw`/`pitch`/`roll`, `width`/`height`, `face_found`, `blocking`, `error`, `warnings[]`, `metrics`, `video`, `timings_ms` |
-| `POST /api/reconstruct` | `files` (birden çok, herhangi sırada), isteğe bağlı `slots` (dosya sırasıyla JSON liste, örn. `["front", null, "left45"]`), `safe_mode` | `model_id`, `model_url`, `model_json_url`, `geometry_source` (`fit`/`template`/`placeholder`), `stage_times_ms`, `total_ms`, `warnings[]`, `views[]`, `anchors`, `cameras`, `metrics` |
+| `POST /api/check` | `file`, isteğe bağlı `slot` (kullanıcının koyduğu yuva) | `slot` (= `slot_guess`), `yaw`/`pitch`/`roll`, `width`/`height`, `face_found`, `blocking`, `error`, `warnings[]`, `warning_details[]`, `metrics`, `video`, `timings_ms` |
+| `POST /api/reconstruct` | `files` (birden çok, herhangi sırada), isteğe bağlı `manual_slots` (JSON nesne, anahtar = dosya sırası: `{"0": "front", "2": "left_45"}`; eski `slots` liste biçimi de olur), `safe_mode` | `model_id`, `model_url`, `model_json_url`, `geometry_source` (`fit`/`template`/`placeholder`), `stage_times` (saniye: check, landmarks, geometry, texture, export, total), `stage_times_ms`, `total_ms`, `warnings[]`, `warning_details[]`, `views[]`, `anchors`, `cameras`, `metrics` |
 | `GET /outputs/{id}/model.glb`, `model.json` | — | Üretilen dosyalar. Klasör listelenmez |
 | `POST /api/purge` | — | `outputs/` ve `workspace/uploads/` içindeki her şeyi siler |
 
 - Uyarılar `{"code", "message"}`; kullanıcı "Yine de devam et" diyebilir. **Tek engel:** ön fotoğrafta yüz yok.
   - `/api/check`: yalnız `slot=front` gönderildiyse ve yüz yoksa `blocking: true` + `error`. İpucusuz ya da başka
     yuvadaki dosyada yüz yoksa yalnız `no_face` uyarısı ve `slot_guess: null` (profilde MediaPipe yüzü sık kaçırır).
-  - `/api/reconstruct`: hiçbir fotoğraf yüzü bulunmuş "Ön" yuvasında değilse HTTP 422, `code: "no_front_face"`.
+  - `/api/reconstruct`: hiçbir fotoğraf yüzü bulunmuş "Ön" yuvasında değilse HTTP 400, `code: "no_front_face"`, `blocking: true`.
 - Yaw eşikleri: ön < 15°, çapraz 25–60°, profil > 60°; 15–25° arası en yakın yuvaya atanır + uyarı.
 - **Sağ-sol işareti** tek sabitte: `pipeline/config.py` → `YAW_SIGN = -1`. Pozitif yaw = kişinin kendi sağı
   (kamera sol yanağı görür); gerçek fotoğrafla doğrulandı. "Sağ"ın anlamı (kişinin sağı mı, görünen yanak mı)
@@ -88,7 +88,7 @@ yaw'dan yuva) ve `roles` ile yönlendirilir:
 | Yüzsüz profil adayı | `silhouette` |
 
 Fotoğraflar: `landmarks` (yüz varsa) + `texture`; profil yuvasındakiler ayrıca `silhouette`.
-Güvenli modda video kullanılmaz. Ön fotoğraf yoksa videonun yüzlü ön karesi 422 engelini kaldırır.
+Güvenli modda video kullanılmaz. Ön fotoğraf yoksa videonun yüzlü ön karesi ön fotoğraf engelini kaldırır.
 
 ## A ve B için giriş noktaları
 
@@ -110,6 +110,6 @@ bir aşama hata verirse uyarı eklenir ve akış geri düşüşle sürer. `pipel
 ```
 
 Dosya başına boyut, yaw/pitch/roll, yuva ve uyarı kodlarını yazar; görüntü göstermez. Kişinin kendi sağına
-döndüğü fotoğrafta `right45` çıkmalı. Ters çıkarsa `YAW_SIGN` değerini değiştirin.
+döndüğü fotoğrafta `right_45` çıkmalı. Ters çıkarsa `YAW_SIGN` değerini değiştirin.
 
 Gizlilik: fotoğrafları, ekran görüntülerini ya da modelleri AI asistanlarına ve repoya koymayın; yalnız bu sayısal çıktıyı paylaşın.
