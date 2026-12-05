@@ -3,9 +3,18 @@ import { clone } from 'three/addons/utils/SkeletonUtils.js'
 const APP_VERSION = 'v1.0'
 const TURKEY_OFFSET_MS = 3 * 60 * 60 * 1000
 
-export function makeChangesDocument(modelId, changes, date = new Date(), measurements = { before: {}, after: {} }) {
+// Ekrandaki yardımcı katmanlar (kalem izi vb.) dışa aktarılan modele girmez.
+export function stripOverlays(object) {
+  const overlays = []
+  object.traverse(child => { if (child.name === 'pen-trace') overlays.push(child) })
+  for (const child of overlays) child.removeFromParent()
+  return object
+}
+
+export function makeChangesDocument(modelId, changes, date = new Date(), measurements = { before: {}, after: {} }, scenario = null) {
   return {
     model_id: modelId,
+    ...(scenario ? { scenario } : {}),
     app_version: APP_VERSION,
     units: { length: 'mm', angle: 'deg' },
     changes: Object.entries(changes).map(([tool, { name, value, unit }]) => ({
@@ -17,7 +26,7 @@ export function makeChangesDocument(modelId, changes, date = new Date(), measure
 }
 
 export async function exportGlb(model) {
-  const snapshot = clone(model)
+  const snapshot = stripOverlays(clone(model))
   snapshot.visible = true
   snapshot.traverse(object => {
     if (object.isMesh) object.geometry = object.geometry.clone()
@@ -30,8 +39,10 @@ export async function exportGlb(model) {
 
 export async function exportObj(model) {
   const { OBJExporter } = await import('three/addons/exporters/OBJExporter.js')
-  model.updateMatrixWorld(true)
-  return new OBJExporter().parse(model)
+  const snapshot = stripOverlays(clone(model))
+  snapshot.visible = true
+  snapshot.updateMatrixWorld(true)
+  return new OBJExporter().parse(snapshot)
 }
 
 export async function exportTexture(mesh) {

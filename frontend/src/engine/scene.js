@@ -10,6 +10,9 @@ import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js'
 import { clone } from 'three/addons/utils/SkeletonUtils.js'
 import { DifferenceMap } from './differenceMap.js'
 import { createPhotoCamera } from './photoCamera.js'
+import { PenTrace } from './penTrace.js'
+
+const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)')
 
 // Standart görünümler: yatay açı (azimut, derece) ve dikey açı (yükseklik, derece).
 // azimut 0 = tam karşıdan; pozitif = kişinin SAĞ tarafına doğru dönen kamera.
@@ -76,6 +79,9 @@ export class Viewer {
     this.onChange = () => {}   // UI'a durum bildirmek için
     this.onRender = () => {}
     this.onComparisonPass = () => {}
+    this.onTurntableStop = () => {}
+    this.showBefore = false     // Tek görünümde basılı tut: öncesini göster
+    this.penTrace = new PenTrace()
 
     // Renderer
     this.renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, preserveDrawingBuffer: true })
@@ -86,14 +92,20 @@ export class Viewer {
 
     // Sahne
     this.scene = new THREE.Scene()
-    this.scene.background = new THREE.Color(0xf3f4f6)
+    this.scene.background = null // klinik fon CSS'ten gelir (alpha: true)
 
     // Kamera: kafa ~0.2 m, o yüzden near çok küçük
     this.camera = new THREE.PerspectiveCamera(30, 1, 0.005, 10)
     this.controls = new OrbitControls(this.camera, this.renderer.domElement)
     this.controls.enableDamping = true
     this.controls.dampingFactor = 0.1
-    this.controls.addEventListener('start', () => { this._tween = null })
+    this.controls.addEventListener('start', () => {
+      this._tween = null
+      if (this.controls.autoRotate) {
+        this.controls.autoRotate = false
+        this.onTurntableStop()
+      }
+    })
 
     addStudioLights(this.scene, this.camera)
     this._tween = null
@@ -183,7 +195,7 @@ export class Viewer {
   comparisonPasses() {
     if (this.photoComparison) return []
     const { width } = this
-    if (this.layout === 'single') return [{ before: false, x: 0, width, clipX: 0, clipWidth: width }]
+    if (this.layout === 'single') return [{ before: this.showBefore, x: 0, width, clipX: 0, clipWidth: width }]
     const split = this.layout === 'split'
     const cut = Math.round(width * (split ? 0.5 : this.curtainPosition))
     return [
@@ -192,10 +204,26 @@ export class Viewer {
     ]
   }
 
+  setShowBefore(enabled) {
+    this.showBefore = Boolean(enabled)
+  }
+
+  // Sunum modu döner tablası: ~20 sn'de tam tur. Kullanıcı dokununca durur.
+  setTurntable(enabled) {
+    const on = Boolean(enabled) && !reducedMotion.matches
+    this.controls.autoRotate = on
+    this.controls.autoRotateSpeed = 3
+    return on
+  }
+
   _tick() {
     const dt = this._clock.getDelta()
     if (this._tween) this._stepTween(dt)
-    this.controls.update()
+    this.penTrace.tick(dt, {
+      reducedMotion: reducedMotion.matches,
+      suppressed: Boolean(this.differenceMap || this.photoComparison),
+    })
+    this.controls.update(dt)
     this._render()
     this.onRender()
   }
@@ -290,6 +318,7 @@ export class Viewer {
   _setModel(obj) {
     this.clearPhotoComparison()
     this.setDifferenceMap(false)
+    this.penTrace.detach()
     if (this.model) this.scene.remove(this.model)
     if (this.beforeModel) {
       this.scene.remove(this.beforeModel)
@@ -326,6 +355,7 @@ export class Viewer {
     })
     this.beforeModel.visible = false
     this.scene.add(this.beforeModel)
+    this.penTrace.attach(this.headMesh)
 
     // Merkez ve boyut: kameralar modelin etrafında döner
     const box = new THREE.Box3().setFromObject(obj)

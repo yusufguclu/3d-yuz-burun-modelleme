@@ -3,83 +3,73 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Burun Simülasyonu</title>
+    <meta name="theme-color" content="#FFFFFF" />
+    <title>Burun simülasyonu</title>
   </head>
-  <body class="h-dvh overflow-hidden bg-gray-100 text-gray-900">
+  <body class="h-dvh overflow-hidden">
     <div x-data="app" class="flex h-full flex-col">
 
-      <main x-show="screen === 'upload'" x-cloak class="min-h-0 flex-1 overflow-y-auto bg-slate-50">
-        <div class="mx-auto w-full max-w-5xl px-4 py-8 sm:px-8 sm:py-10">
-          <header class="mb-7 flex flex-wrap items-baseline justify-between gap-x-6 gap-y-2">
+      <!-- ================= Yükleme ekranı ================= -->
+      <main x-show="screen === 'upload'" x-cloak class="min-h-0 flex-1 overflow-y-auto">
+        <div class="upload-page">
+          <header class="mb-8 flex flex-wrap items-end justify-between gap-4">
             <div>
-              <h1 class="text-3xl font-semibold tracking-tight text-slate-900 sm:text-4xl">3D Burun Simülasyonu</h1>
-              <p class="mt-2 text-slate-600">Modelinizi oluşturmak için yüzünüzün üç farklı açıdan fotoğrafını ekleyin.</p>
+              <p class="wordmark"><span class="wordmark-mark">●</span> Burun simülasyonu</p>
+              <h1 class="upload-title mt-6">Üç fotoğraftan, dokulu 3D yüz</h1>
+              <p class="upload-lede">Yüzün önden ve iki yandan (yaklaşık 45°) çekilmiş fotoğraflarını ekleyin. Profil fotoğrafları ve kısa bir baş çevirme videosu modeli daha da iyileştirir.</p>
             </div>
-            <a href="#editor" @click.prevent="generate(true)" :aria-disabled="generating || checking"
-               :class="(generating || checking) && 'pointer-events-none opacity-50'"
-               class="inline-flex items-center text-sm font-medium text-blue-700 underline underline-offset-4">Şablonla devam et (test)</a>
+            <button type="button" class="link-button" @click="generate(true)" :disabled="generating || checking">Şablonla dene</button>
           </header>
 
           <form @submit.prevent="generate()" :aria-busy="generating">
-            <fieldset :disabled="generating || checking" class="space-y-5 disabled:opacity-65">
-              <label for="upload-files" @dragover.prevent @drop.prevent="addUploads($event.dataTransfer.files)"
-                     class="flex min-h-32 cursor-pointer flex-col items-center justify-center gap-2 rounded-xl border-2 border-dashed border-blue-300 bg-blue-50 px-4 py-5 text-center hover:border-blue-600 focus-within:border-blue-600">
+            <fieldset :disabled="generating || checking" class="space-y-6 disabled:opacity-65">
+              <label for="upload-files" class="dropzone" @dragover.prevent @drop.prevent="addUploads($event.dataTransfer.files)">
                 <input id="upload-files" type="file" multiple class="sr-only" :accept="mobileViewport ? 'image/*' : acceptFiles" @change="onUploadFile($event)" />
-                <svg class="size-7 text-blue-700" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                <svg class="size-8" style="color: var(--marker)" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
                   <path d="M12 16V4m-4 4 4-4 4 4M4 15v4a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-4" />
                 </svg>
-                <span class="font-semibold text-slate-900" x-text="mobileViewport ? 'Fotoğraf seçin' : 'Fotoğraf ve videolarınızı buraya bırakın'"></span>
-                <span class="text-sm text-slate-600" x-text="mobileViewport ? 'Kameradan çekin veya galeriden seçin' : 'veya birden çok dosya seçin · JPG, PNG, HEIC, HEIF, WebP, MP4, MOV'"></span>
+                <span class="text-lg font-bold" x-text="mobileViewport ? 'Fotoğraf seçin' : 'Fotoğrafları buraya bırakın'"></span>
+                <span class="text-sm" style="color: var(--muted)" x-text="mobileViewport ? 'Kameradan çekin veya galeriden seçin' : 'Hepsini birden bırakabilirsiniz; her dosya doğru yere kendiliğinden yerleşir. JPG, PNG, HEIC, WebP, MP4, MOV.'"></span>
               </label>
-              <label x-show="mobileViewport" class="flex min-h-11 cursor-pointer items-center justify-center rounded-lg border border-slate-300 bg-white px-4 text-sm font-medium text-slate-700 focus-within:border-blue-600">
+              <label x-show="mobileViewport" class="btn btn-outline w-full">
                 Video seçin (isteğe bağlı)
                 <input type="file" class="sr-only" accept="video/mp4,video/quicktime,.mp4,.mov" @change="onUploadFile($event)" />
               </label>
+
               <template x-for="group in uploadGroups" :key="group.label">
                 <section :aria-label="group.label">
-                  <h2 class="mb-2 font-semibold text-slate-800" x-text="group.label"></h2>
+                  <h2 class="mb-2 font-bold" x-text="group.label"></h2>
                   <div class="grid gap-3 md:grid-cols-3">
                     <template x-for="slot in group.slots" :key="slot.id">
-                      <div class="min-w-0 rounded-xl border bg-white p-3"
-                           :class="swapFrom === slot.id ? 'border-blue-500 ring-1 ring-blue-500' : 'border-slate-200'">
+                      <div class="slot" :class="{ filled: uploads[slot.id], swapping: swapFrom === slot.id }">
                         <div class="flex items-center gap-3">
                           <template x-if="uploads[slot.id]?.url">
-                            <img :src="uploads[slot.id].url" alt="" class="size-12 shrink-0 rounded-md object-cover" />
+                            <img :src="uploads[slot.id].url" alt="" class="slot-thumb" />
                           </template>
-                          <svg x-show="!uploads[slot.id] && !slot.video" aria-hidden="true" class="size-12 shrink-0 text-blue-600"
-                               viewBox="0 0 80 64" fill="none" stroke="currentColor" stroke-width="2"
-                               stroke-linecap="round" stroke-linejoin="round">
-                            <g :transform="slot.angle < 0 ? 'translate(80 0) scale(-1 1)' : null">
-                              <path x-show="!slot.angle" d="M25 23c0-10 6-16 15-16s15 6 15 16c0 10-6 18-15 18s-15-8-15-18Z M34 23h1m10 0h1m-6 1-2 6h3m-5 4h8" />
-                              <path x-show="Math.abs(slot.angle) === 45" d="M25 22c0-10 7-15 15-15s13 5 14 14l4 7-4 2c-2 7-7 11-14 11-8 0-15-8-15-19Z M46 22h2m-6 11 7-1" />
-                              <path x-show="Math.abs(slot.angle) === 90" d="M24 23c0-10 7-16 16-16s14 6 14 14l6 8-5 2v5c0 4-5 5-10 4l-8-2c-7-2-13-7-13-15Z M47 22h3" />
-                            </g>
-                            <path :transform="'rotate(' + (slot.angle || 0) + ' 40 52)'" d="M40 59V46m-4 4 4-4 4 4" />
+                          <svg x-show="!uploads[slot.id]?.url && !slot.video" aria-hidden="true" class="slot-thumb p-2" style="color: var(--muted)"
+                               viewBox="0 0 40 40" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+                            <path :d="slotIcon(slot)" :transform="slot.angle < 0 ? 'translate(40 0) scale(-1 1)' : null" />
                           </svg>
-                          <svg x-show="!uploads[slot.id]?.url && (uploads[slot.id] || slot.video)" aria-hidden="true"
-                               class="size-12 shrink-0 p-2 text-slate-500" viewBox="0 0 24 24" fill="none" stroke="currentColor"
-                               stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
-                            <path d="M6 3h8l5 5v13H5V3Zm8 0v6h5M8 13h8m-8 4h6" />
+                          <svg x-show="!uploads[slot.id]?.url && slot.video" aria-hidden="true" class="slot-thumb p-2" style="color: var(--muted)"
+                               viewBox="0 0 40 40" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+                            <path d="M8 12h18v16H8zM26 18l7-4v12l-7-4" />
                           </svg>
                           <div class="min-w-0">
-                            <h3 class="text-sm font-semibold text-slate-900" x-text="slot.label"></h3>
-                            <p class="truncate text-xs text-slate-600" :title="uploads[slot.id]?.file.name"
-                               x-text="uploads[slot.id]?.file.name ?? 'Dosya bekleniyor'"></p>
+                            <h3 class="font-bold" x-text="slot.label"></h3>
+                            <p class="truncate text-sm" style="color: var(--muted)" :title="uploads[slot.id]?.file.name"
+                               x-text="uploads[slot.id]?.file.name ?? (slot.video ? 'İsteğe bağlı' : 'Bekleniyor')"></p>
                           </div>
                         </div>
-                        <ul x-show="uploads[slot.id]?.warnings.length" class="mt-2 space-y-1 text-xs text-amber-800">
+                        <ul x-show="uploads[slot.id]?.warnings.length" class="mt-2 space-y-1 text-sm" style="color: #8A4B08">
                           <template x-for="(warning, index) in uploads[slot.id]?.warnings ?? []" :key="index">
                             <li x-text="warning"></li>
                           </template>
                         </ul>
-                        <div x-show="uploads[slot.id] || swapFrom" class="mt-2 flex flex-wrap gap-2">
-                          <button x-show="uploads[slot.id] && !slot.video && !swapFrom" type="button" @click="swapFrom = slot.id"
-                                  class="rounded bg-blue-50 px-2 py-1 text-xs font-medium text-blue-800 hover:bg-blue-100">Yer değiştir</button>
-                          <button x-show="swapFrom && compatibleSlot(uploads[swapFrom], slot.id)" type="button" @click="swapUpload(slot.id)"
-                                  class="rounded bg-blue-50 px-2 py-1 text-xs font-medium text-blue-800 hover:bg-blue-100"
-                                  x-text="swapFrom === slot.id ? 'Vazgeç' : uploads[slot.id] ? 'Bu yuvayla değiştir' : 'Bu yuvaya taşı'"></button>
-                          <button x-show="uploads[slot.id] && !swapFrom" type="button" @click="removeUpload(slot.id)"
-                                  class="rounded px-2 py-1 text-xs font-medium text-slate-600 hover:bg-slate-100">Kaldır</button>
+                        <div x-show="uploads[slot.id] || swapFrom" class="mt-2 flex flex-wrap gap-1">
+                          <button x-show="uploads[slot.id] && !slot.video && !swapFrom" type="button" @click="swapFrom = slot.id" class="link-button">Yer değiştir</button>
+                          <button x-show="swapFrom && compatibleSlot(uploads[swapFrom], slot.id)" type="button" @click="swapUpload(slot.id)" class="link-button"
+                                  x-text="swapFrom === slot.id ? 'Vazgeç' : uploads[slot.id] ? 'Bununla değiştir' : 'Buraya taşı'"></button>
+                          <button x-show="uploads[slot.id] && !swapFrom" type="button" @click="removeUpload(slot.id)" class="link-button" style="color: var(--muted)">Kaldır</button>
                         </div>
                       </div>
                     </template>
@@ -87,359 +77,402 @@
                 </section>
               </template>
 
-              <section x-show="unassigned.length" class="rounded-xl border border-amber-200 bg-amber-50 p-3">
-                <h2 class="mb-2 text-sm font-semibold text-amber-900">Yuva seçilmesi gereken dosyalar</h2>
-                <p class="mb-2 text-sm text-amber-900">Devam etmek için bu dosyalara yuva seçin veya fazlalıkları kaldırın.</p>
+              <section x-show="unassigned.length" class="slot" style="border-color: #E8C68F; background: #FFFBF3">
+                <h2 class="font-bold">Bu dosyaların yeri belirsiz</h2>
+                <p class="mb-2 text-sm" style="color: var(--muted)">Her biri için doğru açıyı seçin ya da fazlalıkları kaldırın.</p>
                 <div class="space-y-2">
                   <template x-for="entry in unassigned" :key="entry.id">
                     <div class="flex flex-wrap items-center gap-2 text-sm">
                       <span class="min-w-0 truncate" x-text="entry.file.name"></span>
-                      <select aria-label="Dosyanın yuvası" @change="assignUpload(entry, $event.target.value)"
-                              class="rounded border border-amber-300 bg-white px-2 py-1">
-                        <option value="">Yuva seçin</option>
+                      <select aria-label="Dosyanın açısı" @change="assignUpload(entry, $event.target.value)" class="field" style="width: auto; min-height: 36px">
+                        <option value="">Açı seçin</option>
                         <template x-for="slot in slots.filter(slot => compatibleSlot(entry, slot.id))" :key="slot.id">
                           <option :value="slot.id" x-text="slot.label"></option>
                         </template>
                       </select>
-                      <button type="button" @click="removeUnassigned(entry)" class="rounded px-2 py-1 text-slate-700 hover:bg-amber-100">Kaldır</button>
+                      <button type="button" @click="removeUnassigned(entry)" class="link-button" style="color: var(--muted)">Kaldır</button>
                       <template x-for="(warning, index) in entry.warnings" :key="index">
-                        <p class="w-full text-xs text-amber-800" x-text="warning"></p>
+                        <p class="w-full text-sm" style="color: #8A4B08" x-text="warning"></p>
                       </template>
                     </div>
                   </template>
                 </div>
               </section>
             </fieldset>
-            <ul x-show="uploadWarnings.length" role="alert" class="mt-3 rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-800">
+
+            <ul x-show="uploadWarnings.length" role="alert" class="mt-4 rounded-lg p-3 text-sm" style="background:#FBEDEC; color: var(--danger)">
               <template x-for="(warning, index) in uploadWarnings" :key="index">
-                <li><span class="font-medium" x-text="warning.name"></span> <span x-text="warning.message"></span></li>
+                <li><span class="font-bold" x-text="warning.name"></span> <span x-text="warning.message"></span></li>
               </template>
             </ul>
 
-            <div class="my-5 rounded-xl border border-slate-200 bg-white px-4 py-3 text-sm text-slate-600">
-              <h2 class="mb-1 font-semibold text-slate-800">Çekim ipuçları</h2>
-              <p>İyi ve eşit ışık kullanın. Nötr bir ifadeyle, gözlüksüz ve alnınız açıkken çekin. Yüzünüz kadrajın büyük kısmını kaplasın.</p>
-            </div>
-            <p x-show="uploadError" role="alert" class="mb-4 rounded-lg border border-red-200 bg-red-50 p-3 text-red-800"
-               x-text="uploadError"></p>
-            <div class="flex flex-wrap items-center gap-4">
-              <button type="submit" :disabled="!canGenerate"
-                      class="w-full rounded-lg bg-blue-700 px-6 py-3 font-semibold text-white enabled:hover:bg-blue-800 disabled:cursor-not-allowed disabled:bg-slate-300 disabled:text-slate-700 sm:w-auto">3D Model Oluştur</button>
-              <div x-show="clockStarted !== null || generating" class="flex items-center gap-2 text-sm font-medium text-slate-700">
-                <span x-show="checking || generating" aria-hidden="true" class="size-5 animate-spin rounded-full border-2 border-blue-200 border-t-blue-700"></span>
+            <p class="note mt-6">İyi ve eşit ışık kullanın. Nötr ifadeyle, gözlüksüz ve alın açıkken çekin; yüz kadrajın büyük kısmını kaplasın.</p>
+            <p x-show="uploadError" role="alert" class="mt-4 rounded-lg p-3" style="background:#FBEDEC; color: var(--danger)" x-text="uploadError"></p>
+            <div class="mt-6 flex flex-wrap items-center gap-4">
+              <button type="submit" :disabled="!canGenerate" class="btn btn-primary" style="min-height: 48px; padding: 0 24px; font-size: 16px">3D modeli oluştur</button>
+              <div x-show="clockStarted !== null || generating" class="flex items-center gap-2 text-sm font-bold">
+                <span x-show="checking || generating" aria-hidden="true" class="spinner"></span>
                 <span role="status" x-text="checking ? 'Dosyalar kontrol ediliyor' : generating ? progressLabel : 'Geçen süre'"></span>
-                <span class="tabular-nums" x-text="elapsed.toFixed(1) + ' sn'"></span>
+                <span class="num" x-text="elapsed.toFixed(1) + ' sn'"></span>
               </div>
             </div>
           </form>
         </div>
       </main>
 
-      <div x-show="screen === 'editor'" x-cloak class="flex min-h-0 flex-1 flex-col">
-      <!-- Üst bar -->
-      <header class="mobile-header shrink-0 border-b border-gray-200 bg-white px-3 py-2 md:px-5 md:py-3">
-        <div class="flex flex-wrap items-center justify-between gap-3">
-          <div class="flex flex-wrap items-center gap-x-3 gap-y-1">
-            <h1 class="text-lg font-semibold">3D Burun Simülasyonu</h1>
-            <span x-show="modelTime !== null" class="rounded-full px-2.5 py-1 text-sm font-medium tabular-nums"
-                  :class="modelTime < 60 ? 'bg-green-100 text-green-800' : 'bg-orange-100 text-orange-800'"
-                  x-text="modelTime === null ? '' : 'Model ' + modelTime.toFixed(1) + ' sn’de hazır'"></span>
-            <div x-show="modelTime === null" class="text-sm text-gray-500" x-text="status"></div>
+      <!-- ================= Editör ================= -->
+      <div x-show="screen === 'editor'" x-cloak class="editor min-h-0 flex-1" :class="{ presenting: presentation }">
+
+        <!-- Üst bar -->
+        <header class="topbar">
+          <div class="flex min-w-0 flex-wrap items-center gap-x-4 gap-y-1">
+            <p class="wordmark"><span class="wordmark-mark">●</span> Burun simülasyonu</p>
+            <span class="model-meta truncate" x-text="modelLabel"></span>
+            <span x-show="modelTime !== null" class="time-badge num" :class="modelTime < 60 ? 'fast' : 'slow'"
+                  x-text="modelTime === null ? '' : 'Model ' + formatSeconds(modelTime) + ' sn’de hazır'"></span>
           </div>
-          <div class="flex flex-wrap gap-2">
-            <details class="relative z-20" @keydown.escape="$el.open = false" @click.outside="$el.open = false">
-              <summary class="cursor-pointer rounded-lg bg-blue-50 px-3 py-2 text-sm font-medium text-blue-800 hover:bg-blue-100">Dışa aktar</summary>
-              <div class="absolute left-0 z-20 mt-1 grid w-56 gap-1 rounded-lg border border-slate-200 bg-white p-2 shadow-lg sm:right-0 sm:left-auto">
-                <button type="button" :disabled="exporting || generating" @click="exportModel('original')"
-                        class="rounded px-2 py-2 text-left text-sm hover:bg-slate-100 disabled:opacity-50">Model · Orijinal GLB</button>
-                <button type="button" :disabled="exporting || generating" @click="exportModel('edited')"
-                        class="rounded px-2 py-2 text-left text-sm hover:bg-slate-100 disabled:opacity-50">Düzenlenmiş GLB</button>
-                <button type="button" :disabled="exporting || generating" @click="exportModel('obj')"
-                        class="rounded px-2 py-2 text-left text-sm hover:bg-slate-100 disabled:opacity-50">Düzenlenmiş OBJ</button>
-                <button type="button" :disabled="exporting || generating" @click="exportModel('changes')"
-                        class="rounded px-2 py-2 text-left text-sm hover:bg-slate-100 disabled:opacity-50">Değişiklik JSON’u</button>
-                <button type="button" :disabled="exporting || generating" @click="exportModel('sheet-png')"
-                        class="rounded px-2 py-2 text-left text-sm hover:bg-slate-100 disabled:opacity-50">Pafta indir (PNG)</button>
-                <button type="button" :disabled="exporting || generating" @click="exportModel('sheet-pdf')"
-                        class="rounded px-2 py-2 text-left text-sm hover:bg-slate-100 disabled:opacity-50">Pafta indir (PDF)</button>
-                <p x-show="exporting" role="status" class="px-2 text-xs text-slate-600">Dosya hazırlanıyor…</p>
+          <div class="flex flex-wrap items-center gap-1">
+            <button type="button" class="btn" @click="enterPresentation()" :disabled="!info.vertexCount">Sunum</button>
+            <details class="menu" @keydown.escape="$el.open = false" @click.outside="$el.open = false">
+              <summary class="btn btn-outline" role="button">Dışa aktar</summary>
+              <div class="menu-list">
+                <button type="button" :disabled="exporting || generating" @click="exportModel('sheet-pdf'); $el.closest('details').open = false">Pafta (PDF)</button>
+                <button type="button" :disabled="exporting || generating" @click="exportModel('sheet-png'); $el.closest('details').open = false">Pafta (PNG)</button>
+                <hr />
+                <button type="button" :disabled="exporting || generating" @click="exportModel('original'); $el.closest('details').open = false">Orijinal model (GLB)</button>
+                <button type="button" :disabled="exporting || generating" @click="exportModel('edited'); $el.closest('details').open = false">Düzenlenmiş model (GLB)</button>
+                <button type="button" :disabled="exporting || generating" @click="exportModel('obj'); $el.closest('details').open = false">Düzenlenmiş model (OBJ)</button>
+                <button type="button" :disabled="exporting || generating" @click="exportModel('changes'); $el.closest('details').open = false">Değişiklik listesi (JSON)</button>
               </div>
             </details>
-            <button @click="newPhotos()" :disabled="generating || deleting" type="button"
-                    class="rounded-lg bg-gray-100 px-3 py-2 text-sm font-medium enabled:hover:bg-gray-200 disabled:opacity-50">Yeni fotoğraflar</button>
-            <button @click="deleteData()" :disabled="!modelId || generating || deleting" type="button"
-                    class="rounded-lg bg-red-50 px-3 py-2 text-sm font-medium text-red-700 enabled:hover:bg-red-100 disabled:opacity-50"
+            <button type="button" class="btn" @click="newPhotos()" :disabled="generating || deleting">Yeni fotoğraflar</button>
+            <button type="button" class="btn btn-danger" @click="deleteData()" :disabled="!modelId || generating || deleting"
                     x-text="deleting ? 'Siliniyor…' : 'Verileri sil'"></button>
           </div>
-        </div>
-        <ul x-show="stageTimes.length" aria-label="Aşama süreleri" class="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-xs tabular-nums text-gray-600">
-          <template x-for="stage in stageTimes" :key="stage.stage">
-            <li><span x-text="stage.label"></span> <span x-text="stage.seconds.toFixed(1) + ' sn'"></span></li>
+          <div x-show="exporting || exportError || deleteNotice || deleteError || modelWarnings.length" class="w-full text-sm">
+            <p x-show="exporting" role="status" style="color: var(--muted)">Dosya hazırlanıyor…</p>
+            <p x-show="deleteNotice" role="status" style="color: var(--ok)" x-text="deleteNotice"></p>
+            <p x-show="deleteError" role="alert" style="color: var(--danger)" x-text="deleteError"></p>
+            <p x-show="exportError" role="alert" style="color: var(--danger)" x-text="exportError"></p>
+            <template x-for="(warning, index) in modelWarnings" :key="index"><p style="color: #8A4B08" x-text="warning"></p></template>
+          </div>
+        </header>
+
+        <!-- Sol ray: standart görünümler -->
+        <nav class="rail" aria-label="Standart görünümler">
+          <template x-for="v in viewList" :key="v.key">
+            <button type="button" @click="setView(v.key)" :aria-pressed="currentView === v.key" :title="v.label + ' (' + (v.index + 1) + ')'">
+              <svg viewBox="0 0 40 40" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path :d="viewIcon(v.key)" :transform="v.key.startsWith('left') ? 'translate(40 0) scale(-1 1)' : null" />
+              </svg>
+              <span x-text="v.short"></span>
+              <kbd x-text="v.index + 1"></kbd>
+            </button>
           </template>
-        </ul>
-        <ul x-show="modelWarnings.length" aria-label="Model uyarıları" class="mt-2 max-h-20 overflow-y-auto text-sm text-amber-800 md:max-h-none">
-          <template x-for="(warning, index) in modelWarnings" :key="index"><li x-text="warning"></li></template>
-        </ul>
-        <p x-show="deleteNotice" role="status" class="mt-2 text-sm text-green-700" x-text="deleteNotice"></p>
-        <p x-show="deleteError" role="alert" class="mt-2 text-sm text-red-700" x-text="deleteError"></p>
-        <p x-show="exportError" role="alert" class="mt-2 text-sm text-red-700" x-text="exportError"></p>
-      </header>
+        </nav>
 
-      <main class="flex min-h-0 min-w-0 flex-1 flex-col md:flex-row">
-
-        <!-- 3D alan: ekranın en büyük kısmı -->
-        <section class="mobile-viewport relative min-w-0 flex-1 overflow-hidden"
+        <!-- 3D alan -->
+        <section class="stage"
                  @pointerdown="startPick($event)" @pointermove="movePick($event)" @pointerup="finishPick($event)"
                  @pointercancel="cancelPick($event)"
-                 @dragover.prevent="dragging = true"
-                 @dragleave.prevent="dragging = false"
-                 @drop.prevent="onDrop($event)">
+                 @dragover.prevent="dragging = true" @dragleave.prevent="dragging = false" @drop.prevent="onDrop($event)">
           <div id="viewer" class="absolute inset-0">
-            <div x-show="photoActive" x-cloak
-                 class="absolute inset-0 z-10 grid place-items-center overflow-hidden bg-slate-900">
-              <div x-ref="photoStage" class="photo-stage relative overflow-hidden"
-                   :style="{ '--photo-model-opacity': photoOpacity / 100 }">
+            <div x-show="photoActive" x-cloak class="absolute inset-0 z-10 grid place-items-center overflow-hidden" style="background:#1B2430">
+              <div x-ref="photoStage" class="photo-stage relative overflow-hidden" :style="{ '--photo-model-opacity': photoOpacity / 100 }">
                 <canvas x-ref="comparisonPhoto" width="0" height="0" role="img" aria-label="Yüklenen fotoğraf"></canvas>
                 <div x-show="photoShowAnchors" class="pointer-events-none absolute inset-0 z-10" aria-hidden="true">
                   <template x-for="point in photoPoints" :key="point.name">
-                    <span class="absolute size-2 -translate-x-1/2 -translate-y-1/2 rounded-full bg-yellow-300 ring-1 ring-slate-900"
+                    <span class="absolute size-2.5 -translate-x-1/2 -translate-y-1/2 rounded-full" style="background:#F2D04B; box-shadow: 0 0 0 1.5px #1B2430"
                           :style="{ left: (point.u * 100) + '%', top: (point.v * 100) + '%' }"></span>
                   </template>
                 </div>
               </div>
-              <p x-show="photoMessage" x-text="photoMessage" role="status"
-                 class="absolute inset-x-4 text-center text-sm font-medium text-white"></p>
-              <span x-show="photoCameras[photoSlot]" class="absolute right-3 top-3 z-10 rounded-lg bg-white/90 px-2 py-1 text-xs font-semibold"
+              <p x-show="photoMessage" x-text="photoMessage" role="status" class="absolute inset-x-4 text-center font-bold text-white"></p>
+              <span x-show="photoCameras[photoSlot]" class="stage-label absolute right-3 bottom-3 z-10 num"
                     x-text="'Ortalama sapma: ' + photoCameras[photoSlot]?.reproj_error_px + ' px'"></span>
             </div>
           </div>
           <div id="picker-labels" x-show="debugPicker && !photoActive" class="pointer-events-none absolute inset-0 overflow-hidden" aria-hidden="true"></div>
-          <div id="measurement-labels" x-show="measurementsVisible && !photoActive" x-cloak
-               class="pointer-events-none absolute inset-0 overflow-hidden" aria-hidden="true"></div>
-          <div x-show="differenceMapOn && !photoActive" x-cloak class="pointer-events-none absolute bottom-4 right-4 z-10 w-36 rounded-lg bg-white/95 px-3 py-2 text-xs text-slate-700 shadow-sm"
-               role="img" aria-label="Normal yönündeki fark. Mavi eksi dört milimetre, beyaz sıfır, kırmızı artı dört milimetre.">
-            <div class="h-2 rounded-full bg-linear-to-r from-[#2563eb] via-white to-[#dc2626] ring-1 ring-slate-200"></div>
-            <div class="mt-1 flex justify-between tabular-nums"><span>−4</span><span>0</span><span>+4 mm</span></div>
+          <div id="measurement-labels" x-show="measurementsVisible && !photoActive" x-cloak class="pointer-events-none absolute inset-0 overflow-hidden" aria-hidden="true"></div>
+
+          <!-- Yüzen araç çubuğu -->
+          <div class="stage-toolbar" x-show="!presentation">
+            <div class="segmented" role="group" aria-label="Karşılaştırma düzeni">
+              <template x-for="mode in layouts" :key="mode.id">
+                <button type="button" @click="setLayout(mode.id)" :aria-pressed="!photoActive && layout === mode.id" x-text="mode.label"></button>
+              </template>
+              <button type="button" x-show="photoViews.length" x-cloak @click="openPhotoComparison(photoSlot || undefined)" :aria-pressed="photoActive">Fotoğraf</button>
+            </div>
+            <div class="segmented" role="group" aria-label="Yakınlık" x-show="!photoActive">
+              <button type="button" @click="setFraming('face')" :aria-pressed="framing === 'face'">Yüz</button>
+              <button type="button" @click="setFraming('nose')" :aria-pressed="framing === 'nose'">Burun</button>
+            </div>
+            <button type="button" class="toggle" x-show="!photoActive" @click="toggleMeasurements()" :aria-pressed="measurementsVisible"
+                    :disabled="!Object.keys(measurementValues.before).length"><span class="toolbar-long">Ölçüm çizgileri</span><span class="toolbar-short">Ölçüm</span></button>
+            <button type="button" class="toggle" x-show="!photoActive" @click="toggleDifferenceMap()" :aria-pressed="differenceMapOn" :disabled="!info.vertexCount"><span class="toolbar-long">Fark haritası</span><span class="toolbar-short">Fark</span></button>
           </div>
 
-          <div x-show="!photoActive && layout === 'split'" class="pointer-events-none absolute inset-0 grid grid-cols-2">
-            <div class="border-r border-gray-400/60 pt-4 text-center">
-              <span class="rounded-lg bg-white/90 px-2 py-1 text-xs font-semibold md:px-3 md:text-sm">Öncesi</span>
-            </div>
-            <div class="pt-4 text-center">
-              <span class="rounded-lg bg-white/90 px-2 py-1 text-xs font-semibold md:px-3 md:text-sm">Sonrası</span>
-            </div>
+          <!-- Fotoğraf modu ayarları -->
+          <div x-show="photoActive && !presentation" x-cloak class="absolute left-4 top-16 z-20 w-64 space-y-3 rounded-xl p-3 text-sm" style="background: var(--surface)">
+            <label class="block font-bold">Fotoğraf
+              <select class="field mt-1" x-model="photoSlot" @change="openPhotoComparison($event.target.value)">
+                <template x-for="view in photoViews" :key="view.id"><option :value="view.id" x-text="view.label"></option></template>
+              </select>
+            </label>
+            <label class="block font-bold">Model opaklığı <span class="num" style="color: var(--marker)" x-text="photoOpacity + '%'"></span>
+              <input type="range" min="0" max="100" x-model.number="photoOpacity" class="slider mt-1"
+                     :style="{ '--a': '0%', '--b': photoOpacity + '%' }" />
+            </label>
+            <label class="flex items-center gap-2"><input type="checkbox" :checked="photoWireframe" @change="setPhotoWireframe($event.target.checked)" style="accent-color: var(--marker)" /> Kenar çizgileri</label>
+            <label class="flex items-center gap-2"><input type="checkbox" x-model="photoShowAnchors" style="accent-color: var(--marker)" /> Çapa noktaları</label>
           </div>
-          <div x-show="!photoActive && layout !== 'split'" class="pointer-events-none absolute inset-x-3 top-3 flex justify-between gap-2 text-xs font-semibold md:inset-x-4 md:top-4 md:text-sm">
-            <span x-show="!photoActive && layout === 'curtain'" class="rounded-lg bg-white/90 px-2 py-1 md:px-3">Öncesi</span>
-            <span class="ml-auto rounded-lg bg-white/90 px-2 py-1 md:px-3">Sonrası</span>
-          </div>
+
+          <!-- Öncesi / sonrası etiketleri -->
+          <template x-if="!photoActive && layout === 'split'">
+            <div class="pointer-events-none absolute inset-0">
+              <div class="split-divider"></div>
+              <span class="stage-label absolute left-4" :style="{ top: presentation ? '72px' : '64px' }">Öncesi</span>
+              <span class="stage-label after absolute" :style="{ left: 'calc(50% + 16px)', top: presentation ? '72px' : '64px' }" x-text="activeScenarioLabel ? 'Sonrası · ' + activeScenarioLabel : 'Sonrası'"></span>
+            </div>
+          </template>
+          <template x-if="!photoActive && layout === 'curtain'">
+            <div class="pointer-events-none absolute inset-x-4 flex justify-between" style="top: 64px">
+              <span class="stage-label">Öncesi</span>
+              <span class="stage-label after">Sonrası</span>
+            </div>
+          </template>
+          <template x-if="!photoActive && layout === 'single'">
+            <div class="pointer-events-none absolute left-4" style="top: 64px">
+              <span class="stage-label" :class="holdingBefore ? '' : 'after'" x-text="holdingBefore ? 'Öncesi' : 'Sonrası'"></span>
+            </div>
+          </template>
+          <button type="button" class="hold-button" x-show="!photoActive && layout === 'single' && !presentation" x-cloak
+                  :aria-pressed="holdingBefore" title="Boşluk tuşunu basılı tutarak da görebilirsiniz"
+                  @pointerdown.prevent="startHoldBefore()" @pointerup="stopHoldBefore()" @pointerleave="stopHoldBefore()" @pointercancel="stopHoldBefore()"
+                  @keydown.space.prevent="startHoldBefore()" @keyup.space="stopHoldBefore()">Öncesini göster (basılı tut)</button>
+
+          <!-- Perde -->
           <div x-show="!photoActive && layout === 'curtain'" x-cloak aria-hidden="true"
-               class="pointer-events-none absolute inset-y-0 z-10 w-px bg-slate-800/80 shadow-[0_0_0_1px_#ffffffa6]"
+               class="pointer-events-none absolute inset-y-0 z-10 w-0.5" style="background: var(--marker)"
                :style="{ left: (curtainPosition * 100) + '%' }"></div>
           <div x-show="!photoActive && layout === 'curtain'" x-cloak
-               class="absolute top-1/2 z-10 flex size-11 -translate-x-1/2 -translate-y-1/2 touch-none cursor-ew-resize select-none items-center justify-center rounded-full focus-visible:outline-2 focus-visible:outline-blue-700 md:inset-y-0 md:h-auto md:translate-y-0"
+               class="absolute top-1/2 z-10 flex size-11 -translate-x-1/2 -translate-y-1/2 touch-none cursor-ew-resize select-none items-center justify-center rounded-full"
                role="slider" tabindex="0" aria-label="Karşılaştırma perdesi" aria-valuemin="0" aria-valuemax="100"
                :aria-valuenow="Math.round(curtainPosition * 100)" :style="{ left: 'clamp(22px, ' + (curtainPosition * 100) + '%, calc(100% - 22px))' }"
                @pointerdown.stop="startCurtain($event)" @pointermove.stop="moveCurtain($event)"
                @pointerup.stop="stopCurtain($event)" @pointercancel.stop="stopCurtain($event)"
                @lostpointercapture="stopCurtain($event)" @keydown.stop="stepCurtain($event)">
-            <div class="z-10 grid size-9 place-items-center rounded-full border border-slate-300 bg-white text-slate-800 shadow-sm" aria-hidden="true">
-              <svg viewBox="0 0 24 24" class="size-4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                <path d="m8 8-4 4 4 4m8-8 4 4-4 4M4 12h16" />
-              </svg>
+            <div class="grid size-10 place-items-center rounded-full text-white" style="background: var(--marker); box-shadow: 0 2px 6px rgb(27 36 48 / 30%)" aria-hidden="true">
+              <svg viewBox="0 0 24 24" class="size-5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m8 8-4 4 4 4m8-8 4 4-4 4" /></svg>
             </div>
           </div>
 
-          <!-- Görünüm adı -->
-          <div x-show="!photoActive" class="pointer-events-none absolute bottom-4 left-4 rounded-lg bg-white/90 px-3 py-1 text-sm font-medium"
-               x-text="viewLabel"></div>
-
-          <!-- Sürükle-bırak katmanı -->
-          <div x-show="dragging" x-cloak
-               class="pointer-events-none absolute inset-0 flex items-center justify-center border-4 border-dashed border-blue-400 bg-blue-50/70 text-xl font-medium text-blue-700">
-            GLB dosyasını buraya bırak
+          <!-- Fark haritası lejantı -->
+          <div x-show="differenceMapOn && !photoActive" x-cloak class="legend" role="img" aria-label="Normal yönündeki fark: mavi içeri, beyaz sıfır, kırmızı dışarı; ölçek artı eksi dört milimetre.">
+            <div class="h-2 rounded-full" style="background: linear-gradient(to right, #2563eb, #fff, #dc2626); box-shadow: inset 0 0 0 1px var(--line)"></div>
+            <div class="mt-1 flex justify-between num"><span>−4</span><span>0</span><span>+4 mm</span></div>
           </div>
+
+          <!-- Değişiklik çipleri -->
+          <div class="chips" x-show="!photoActive && !presentation && (changeChips.length || activeScenarioLabel)">
+            <span x-show="activeScenarioLabel" class="chip chip-scenario" x-text="activeScenarioLabel"></span>
+            <template x-for="chip in changeChips" :key="chip.id">
+              <span class="chip">
+                <button type="button" @click="focusTool(chip.id)"><span x-text="chip.name"></span>&nbsp;<span class="value num" x-text="chip.text"></span></button>
+                <button type="button" @click="resetTool(chip.id)" :aria-label="chip.name + ' değişikliğini kaldır'">×</button>
+              </span>
+            </template>
+          </div>
+          <div class="view-name" x-show="!photoActive && !presentation" x-text="viewLabel"></div>
+
+          <!-- Sunum modu -->
+          <template x-if="presentation">
+            <div>
+              <p class="presentation-title" x-text="modelLabel"></p>
+              <div class="presentation-bar">
+                <button type="button" class="btn btn-outline" @click="toggleTurntable()" x-text="turntable ? 'Döndürmeyi durdur' : 'Döndür'"></button>
+                <button type="button" class="btn btn-primary" @click="exitPresentation()">Sunumdan çık</button>
+              </div>
+            </div>
+          </template>
+
+          <div x-show="dragging" x-cloak class="pointer-events-none absolute inset-0 z-40 flex items-center justify-center text-xl font-bold"
+               style="border: 3px dashed var(--marker); background: rgb(238 233 247 / 80%); color: var(--marker)">GLB dosyasını buraya bırakın</div>
         </section>
 
         <!-- Sağ panel -->
-        <aside class="mobile-tools min-h-0 min-w-0 w-full flex-1 overflow-x-hidden overflow-y-auto overscroll-y-contain border-t border-gray-200 bg-white p-3 md:w-80 md:flex-none md:border-l md:border-t-0 md:p-5 lg:w-96">
-
-          <div class="mb-3 grid grid-cols-3 gap-2" role="group" aria-label="Karşılaştırma düzeni">
-            <template x-for="mode in layouts" :key="mode.id">
-              <button type="button" @click="setLayout(mode.id)" :aria-pressed="!photoActive && layout === mode.id"
-                      :class="!photoActive && layout === mode.id ? 'bg-blue-600 text-white' : 'bg-gray-100 hover:bg-gray-200'"
-                      class="rounded-lg px-2 py-2 text-sm font-medium" x-text="mode.label"></button>
-            </template>
-          </div>
-          <button type="button" x-show="photoViews.length" x-cloak @click="openPhotoComparison(photoSlot || undefined)"
-                  :aria-pressed="photoActive"
-                  class="mb-3 w-full rounded-lg bg-gray-100 px-2 py-2 text-sm font-medium hover:bg-gray-200 aria-pressed:bg-blue-600 aria-pressed:text-white">Fotoğrafla karşılaştır</button>
-          <div x-show="photoActive" x-cloak class="mb-3 space-y-3 rounded-lg border border-gray-200 p-3 text-sm">
-            <label class="block font-medium">Fotoğraf
-              <select class="mt-1 block min-h-10 w-full rounded-lg border border-gray-300 px-2"
-                      x-model="photoSlot" @change="openPhotoComparison($event.target.value)">
-                <template x-for="view in photoViews" :key="view.id">
-                  <option :value="view.id" x-text="view.label"></option>
-                </template>
-              </select>
-            </label>
-            <label class="block font-medium">
-              Model opaklığı <span class="tabular-nums" x-text="photoOpacity + '%'"></span>
-              <input type="range" min="0" max="100" x-model.number="photoOpacity" class="mt-1 block w-full" />
-            </label>
-            <label class="flex min-h-8 items-center gap-2">
-              <input type="checkbox" :checked="photoWireframe" @change="setPhotoWireframe($event.target.checked)" />
-              Kenar çizgileri
-            </label>
-            <label class="flex min-h-8 items-center gap-2">
-              <input type="checkbox" x-model="photoShowAnchors" />
-              Çapa noktaları
-            </label>
-          </div>
-          <button type="button" @click="toggleDifferenceMap()" :aria-pressed="differenceMapOn" :disabled="!info.vertexCount"
-                  class="mb-3 w-full rounded-lg border border-gray-200 px-2 py-2 text-sm font-medium hover:bg-gray-100 aria-pressed:border-blue-300 aria-pressed:bg-blue-50 disabled:opacity-50">Fark haritası</button>
-          <button type="button" @click="toggleMeasurements()" :aria-pressed="measurementsVisible"
-                  :disabled="!Object.keys(measurementValues.before).length" aria-controls="measurement-table"
-                  class="mb-3 w-full rounded-lg border border-gray-200 px-2 py-2 text-sm font-medium hover:bg-gray-100 aria-pressed:border-blue-300 aria-pressed:bg-blue-50 disabled:opacity-50">Ölçümler</button>
-          <div id="measurement-table" x-show="measurementsVisible" x-cloak class="mb-4 overflow-x-auto">
-            <table class="w-full text-left text-xs tabular-nums">
-              <thead class="bg-gray-50 text-gray-600">
-                <tr><th class="p-1.5" scope="col">Ölçüm</th><th class="p-1.5" scope="col">Öncesi</th><th class="p-1.5" scope="col">Sonrası</th><th class="p-1.5" scope="col">Fark</th></tr>
-              </thead>
-              <tbody>
-                <template x-for="row in measurementRows" :key="row.id">
-                  <tr class="border-b border-gray-100">
-                    <th class="p-1.5 font-medium" scope="row" x-text="row.label"></th>
-                    <td class="whitespace-nowrap p-1.5" x-text="formatMeasurement(measurementValues.before[row.id], row.unit, false, row.digits)"></td>
-                    <td class="whitespace-nowrap p-1.5" x-text="formatMeasurement(measurementValues.after[row.id], row.unit, false, row.digits)"></td>
-                    <td class="whitespace-nowrap p-1.5 font-medium"
-                        :class="hasDisplayedDifference(measurementDifference(row.id), row.digits) ? 'text-sky-800' : 'text-gray-500'"
-                        x-text="formatMeasurement(measurementDifference(row.id), row.unit, true, row.digits)"></td>
-                  </tr>
-                </template>
-              </tbody>
-            </table>
-          </div>
-          <div class="mb-6 grid grid-cols-2 gap-2" role="group" aria-label="Kadraj">
-            <button type="button" @click="setFraming('face')" :aria-pressed="framing === 'face'"
-                    class="rounded-lg border border-gray-200 px-2 py-1.5 text-sm font-medium hover:bg-gray-100 aria-pressed:border-blue-300 aria-pressed:bg-blue-50">Yüz</button>
-            <button type="button" @click="setFraming('nose')" :aria-pressed="framing === 'nose'"
-                    class="rounded-lg border border-gray-200 px-2 py-1.5 text-sm font-medium hover:bg-gray-100 aria-pressed:border-blue-300 aria-pressed:bg-blue-50">Burun</button>
-          </div>
-          <label class="mb-6 flex cursor-pointer items-center justify-between gap-3 rounded-lg border border-gray-200 px-3 py-2 text-sm font-medium">
-            <span>Otomatik kamera</span>
-            <input type="checkbox" role="switch" x-model="autoCamera" class="size-5 accent-blue-600" />
-          </label>
-
-          <section x-show="debugPicker" x-cloak class="mb-6 rounded-lg border border-amber-300 bg-amber-50 p-3" aria-labelledby="picker-heading">
-            <h2 id="picker-heading" class="font-semibold">Köşe seçici</h2>
-            <p x-show="!pickedVertex" class="mt-1 text-sm text-slate-700">Bir köşe seçmek için modele tıklayın.</p>
-            <dl x-show="pickedVertex" class="my-2 space-y-1 text-xs tabular-nums">
-              <div><dt class="inline font-medium">Vertex</dt> <dd class="inline" x-text="pickedVertex?.vertex"></dd></div>
-              <div><dt class="inline font-medium">X, Y, Z (mm)</dt> <dd class="inline" x-text="pickedVertex?.coordinatesMm.map(mm => mm.toFixed(2)).join(', ')"></dd></div>
-              <div><dt class="inline font-medium">Uca göre (mm)</dt> <dd class="inline" x-text="pickedVertex?.offsetMm.map(mm => mm.toFixed(2)).join(', ')"></dd></div>
-            </dl>
-            <div class="mt-2 flex gap-2">
-              <select x-model="pickerAnchor" aria-label="Çapa adı" class="min-w-0 flex-1 rounded border border-amber-300 bg-white px-2 py-1 text-sm">
-                <option value="">Çapa seçin</option>
-                <template x-for="name in pickerAnchorNames" :key="name"><option :value="name" x-text="name"></option></template>
-              </select>
-              <button type="button" @click="assignPickerAnchor()" :disabled="!pickedVertex || !pickerAnchor"
-                      class="rounded bg-amber-200 px-2 py-1 text-sm font-medium disabled:opacity-50">Ata</button>
-            </div>
-            <button type="button" @click="exportPickerAnchors()" :disabled="!pickerAnchorNames.length"
-                    class="mt-2 rounded border border-amber-300 bg-white px-2 py-1 text-sm font-medium disabled:opacity-50">Çapa JSON’unu indir</button>
-          </section>
-          <h2 class="mb-3 text-sm font-semibold uppercase tracking-wide text-gray-500">Standart görünümler</h2>
-          <div class="mb-6 grid grid-cols-2 gap-2">
-            <template x-for="(v, key) in views" :key="key">
-              <button @click="setView(key)"
-                      :class="currentView === key ? 'bg-blue-600 text-white' : 'bg-gray-100 hover:bg-gray-200'"
-                      class="rounded-lg px-3 py-3 text-sm font-medium transition"
-                      x-text="v.label"></button>
+        <aside class="panel">
+          <div class="tabs" role="tablist" aria-label="Panel">
+            <template x-for="t in tabs" :key="t.id">
+              <button type="button" role="tab" :aria-selected="tab === t.id" @click="tab = t.id" x-text="t.label"></button>
             </template>
           </div>
 
-          <section class="mb-6 border-t border-gray-200 pt-4" aria-labelledby="nose-tools-heading">
-            <h2 id="nose-tools-heading" class="mb-3 text-sm font-semibold uppercase tracking-wide text-gray-500">Burun araçları</h2>
-            <p x-show="noseError" x-cloak class="text-sm text-red-700" x-text="noseError"></p>
-            <template x-for="group in noseGroups" :key="group.id">
-              <div class="mb-3">
-                <h3 class="mb-1 text-sm font-semibold text-gray-600" x-text="group.label"></h3>
-                <template x-for="tool in group.tools" :key="tool.id">
-                  <div class="mb-1 rounded-lg border px-3 py-2"
-                       :class="selectedTool === tool.id ? 'border-blue-300 bg-blue-50' : 'border-transparent bg-gray-50'">
-                    <div class="flex items-baseline justify-between gap-2 text-sm">
-                      <label class="font-medium" :for="'nose-' + tool.id" @click="selectNoseTool(tool)" x-text="tool.name"></label>
-                      <output class="shrink-0 tabular-nums text-gray-600" :for="'nose-' + tool.id" x-text="formatNoseValue(tool)"></output>
+          <div class="panel-body">
+            <!-- Araçlar -->
+            <section x-show="tab === 'tools'" role="tabpanel" aria-label="Burun araçları">
+              <p x-show="noseError" x-cloak style="color: var(--danger)" x-text="noseError"></p>
+              <template x-for="group in toolGroups" :key="group.id">
+                <div>
+                  <h2 class="group-title" x-text="group.label"></h2>
+                  <template x-for="tool in group.tools" :key="tool.id">
+                    <div class="tool" :class="{ selected: selectedTool === tool.id }" :id="'tool-row-' + tool.id">
+                      <div class="tool-head">
+                        <label class="tool-name" :for="'nose-' + tool.id" @click="selectNoseTool(tool)">
+                          <span class="tool-dot" :class="{ off: !isModified(tool) }" aria-hidden="true"></span>
+                          <span x-text="tool.name"></span>
+                          <span x-show="tool.level === 'temel'" class="tool-core">temel</span>
+                        </label>
+                        <output class="tool-value" :for="'nose-' + tool.id" x-text="formatNoseValue(tool)"></output>
+                      </div>
+                      <input type="range" class="slider" :id="'nose-' + tool.id" :min="tool.min" :max="tool.max" :step="tool.step"
+                             :value="noseValues[tool.id] ?? 0" :aria-valuetext="formatNoseValue(tool)" :style="trackStyle(tool)"
+                             title="Sıfırlamak için çift tıklayın"
+                             @focus="selectNoseTool(tool)" @pointerdown="selectNoseTool(tool)"
+                             @input="updateNose(tool, $event.target.valueAsNumber)" @change="commitNose()"
+                             @dblclick="resetTool(tool.id)" />
+                      <div class="slider-zero" :style="{ '--z': zeroFraction(tool) }" aria-hidden="true"></div>
+                      <div x-show="selectedTool === tool.id && tool.ref_views?.length > 1" class="tool-views">
+                        <template x-for="view in tool.ref_views ?? []" :key="view">
+                          <button type="button" @click="setView(view)" :aria-pressed="currentView === view" x-text="views[view].short"></button>
+                        </template>
+                      </div>
                     </div>
-                    <input type="range" class="mt-1 block w-full accent-blue-600"
-                           :id="'nose-' + tool.id" :min="tool.min" :max="tool.max" :step="tool.step"
-                           :value="noseValues[tool.id] ?? 0" :aria-valuetext="formatNoseValue(tool)"
-                           @focus="selectNoseTool(tool)" @pointerdown="selectNoseTool(tool)"
-                           @input="updateNose(tool, $event.target.valueAsNumber)" @change="commitNose()" />
-                    <div x-show="selectedTool === tool.id && tool.ref_views?.length" class="mt-2 flex flex-wrap gap-1">
-                      <template x-for="view in tool.ref_views ?? []" :key="view">
-                        <button type="button" @click="setView(view)" :aria-pressed="currentView === view"
-                                class="rounded border border-blue-200 px-2 py-1 text-xs aria-pressed:bg-blue-100"
-                                x-text="views[view].label"></button>
-                      </template>
-                    </div>
+                  </template>
+                </div>
+              </template>
+              <label class="mt-5 flex cursor-pointer items-center justify-between gap-3 text-sm font-bold">
+                <span>Araç seçilince kamerayı çevir</span>
+                <input type="checkbox" role="switch" x-model="autoCamera" class="size-5" style="accent-color: var(--marker)" />
+              </label>
+            </section>
+
+            <!-- Ölçümler -->
+            <section x-show="tab === 'measures'" x-cloak role="tabpanel" aria-label="Ölçümler">
+              <h2 class="group-title">Estetik oranlar</h2>
+              <template x-for="row in aestheticRows" :key="row.id">
+                <div class="ratio">
+                  <div class="ratio-head">
+                    <span x-text="row.label"></span>
+                    <span class="ratio-status" :class="row.inAfter ? 'in' : 'out'" x-text="row.inAfter ? 'İdeal aralıkta' : 'Aralık dışında'"></span>
                   </div>
-                </template>
-              </div>
-            </template>
-            <div class="grid grid-cols-3 gap-2" x-show="noseGroups.length" x-cloak>
-              <button type="button" @click="undoNose()" :disabled="!canUndoNose"
-                      class="rounded-lg bg-gray-100 px-3 py-2 text-sm font-medium enabled:hover:bg-gray-200 disabled:opacity-40">Geri al</button>
-              <button type="button" @click="redoNose()" :disabled="!canRedoNose"
-                      class="rounded-lg bg-gray-100 px-3 py-2 text-sm font-medium enabled:hover:bg-gray-200 disabled:opacity-40">İleri al</button>
-              <button type="button" @click="resetNose()" :disabled="!hasNoseChanges"
-                      class="rounded-lg bg-gray-100 px-3 py-2 text-sm font-medium enabled:hover:bg-gray-200 disabled:opacity-40">Sıfırla</button>
-            </div>
-            <button type="button" x-show="noseGroups.length && info.vertexCount" @click="verifyNose()"
-                    class="mt-2 w-full rounded-lg bg-gray-100 px-3 py-2 text-sm font-medium hover:bg-gray-200">Doğrulama</button>
-            <div x-show="verification.length" class="mt-2 overflow-x-auto">
-              <table class="verification-table w-full text-left text-xs tabular-nums">
-                <thead class="text-gray-600">
-                  <tr><th class="p-1" scope="col">Araç</th><th class="p-1" scope="col">Beklenen</th><th class="p-1" scope="col">Ölçülen</th><th class="p-1" scope="col">Hata</th><th class="p-1" scope="col">max_dönüş</th><th class="p-1" scope="col">Ters dönen</th><th class="p-1" scope="col">Glabella / üst dudak</th></tr>
-                </thead>
+                  <div class="ratio-bar" aria-hidden="true">
+                    <div class="ratio-ideal" :style="{ left: row.idealLeft + '%', width: row.idealWidth + '%' }"></div>
+                    <span class="ratio-mark before" :style="{ left: row.beforePos + '%' }"></span>
+                    <span class="ratio-mark after" :style="{ left: row.afterPos + '%' }"></span>
+                  </div>
+                  <div class="ratio-scale num">
+                    <span x-text="'Öncesi ' + row.beforeText"></span>
+                    <span x-text="'İdeal ' + row.idealText"></span>
+                    <span style="color: var(--marker); font-weight: 700" x-text="'Sonrası ' + row.afterText"></span>
+                  </div>
+                </div>
+              </template>
+              <p class="note">İdeal aralıklar burun estetiği literatüründe sık kullanılan tipik değerlerdir; kişiye özel tıbbi değerlendirmenin yerine geçmez.</p>
+
+              <h2 class="group-title">Tüm ölçümler</h2>
+              <table class="data-table">
+                <thead><tr><th scope="col">Ölçüm</th><th scope="col">Öncesi</th><th scope="col">Sonrası</th><th scope="col">Fark</th></tr></thead>
                 <tbody>
-                  <template x-for="row in verification" :key="row.tool_id">
-                    <tr class="border-t border-gray-200" :class="row.ok ? 'bg-green-50 text-green-800' : 'bg-amber-50 text-amber-900'">
-                      <th class="p-1 font-medium" scope="row" x-text="row.name"></th>
-                      <td data-label="Beklenen" class="whitespace-nowrap p-1" x-text="row.beklenen.toFixed(2) + ' ' + row.unit"></td>
-                      <td data-label="Ölçülen" class="whitespace-nowrap p-1" x-text="Number.isFinite(row.ölçülen) ? row.ölçülen.toFixed(2) + ' ' + row.unit : 'Ölçülemedi'"></td>
-                      <td data-label="Hata" class="whitespace-nowrap p-1" x-text="Number.isFinite(row.hata) ? row.hata.toFixed(3) + ' ' + row.unit : '—'"></td>
-                      <td data-label="max_dönüş" class="whitespace-nowrap p-1" x-text="row.max_dönüş.toFixed(1) + '°'"></td>
-                      <td data-label="Ters dönen" class="p-1" x-text="row.ters_dönen"></td>
-                      <td data-label="Glabella / üst dudak" class="whitespace-nowrap p-1"
-                          x-text="Object.values(row.protection_mm).every(Number.isFinite) ? Object.values(row.protection_mm).map(mm => mm.toFixed(3)).join(' / ') + ' mm' : 'Ölçülemedi'"></td>
+                  <template x-for="row in measurementRows" :key="row.id">
+                    <tr>
+                      <th scope="row" style="font-weight: 400" x-text="row.label"></th>
+                      <td x-text="formatMeasurement(measurementValues.before[row.id], row.unit, false, row.digits)"></td>
+                      <td x-text="formatMeasurement(measurementValues.after[row.id], row.unit, false, row.digits)"></td>
+                      <td class="diff" :class="{ zero: !hasDisplayedDifference(measurementDifference(row.id), row.digits) }"
+                          x-text="formatMeasurement(measurementDifference(row.id), row.unit, true, row.digits)"></td>
                     </tr>
                   </template>
                 </tbody>
               </table>
-            </div>
-          </section>
+            </section>
 
-          <h2 class="mb-3 text-sm font-semibold uppercase tracking-wide text-gray-500">Model</h2>
-          <div class="mb-4 space-y-1 rounded-lg bg-gray-50 p-3 text-sm">
-            <div class="flex justify-between gap-2"><span class="text-gray-500">Kaynak</span><span class="min-w-0 break-all text-right" x-text="info.name"></span></div>
-            <div class="flex justify-between">
-              <span class="text-gray-500">Vertex sayısı</span>
-              <span :class="info.vertexCount === 5023 ? 'text-green-700 font-semibold' : ''" x-text="info.vertexCount"></span>
-            </div>
-            <div class="flex justify-between"><span class="text-gray-500">UV / Doku</span><span x-text="(info.hasUV ? 'var' : 'yok') + ' / ' + (info.hasTexture ? 'var' : 'yok')"></span></div>
-            <div class="flex justify-between"><span class="text-gray-500">Boyut</span><span x-text="info.sizeMm + ' mm'"></span></div>
+            <!-- Senaryolar -->
+            <section x-show="tab === 'scenarios'" x-cloak role="tabpanel" aria-label="Senaryolar">
+              <p class="note" style="margin-top: 12px">Farklı ameliyat planlarını kaydedin ve tek tıkla aralarında geçiş yapın. En fazla üç senaryo saklanır.</p>
+              <form class="mt-3 flex gap-2" @submit.prevent="saveScenario()">
+                <input class="field" x-model="scenarioName" :placeholder="'Plan ' + nextScenarioLetter" aria-label="Senaryo adı" maxlength="40" />
+                <button type="submit" class="btn btn-primary" :disabled="!hasNoseChanges || scenarios.length >= 3">Kaydet</button>
+              </form>
+              <p x-show="scenarios.length >= 3" class="note">Yeni senaryo için önce birini silin.</p>
+              <p x-show="!hasNoseChanges && scenarios.length < 3" class="note">Kaydetmek için önce araçlarla bir değişiklik yapın.</p>
+              <div class="mt-3">
+                <template x-for="(scenario, index) in scenarios" :key="scenario.id">
+                  <div class="scenario" :class="{ active: activeScenario === scenario.id }">
+                    <span class="scenario-letter" x-text="'ABC'[index]"></span>
+                    <div class="min-w-0 flex-1">
+                      <p class="truncate font-bold" x-text="scenario.name"></p>
+                      <p class="truncate text-sm" style="color: var(--muted)" x-text="scenarioSummary(scenario)"></p>
+                    </div>
+                    <button type="button" class="btn btn-outline" style="min-height: 34px" @click="applyScenario(scenario)">Uygula</button>
+                    <button type="button" class="btn btn-danger" style="min-height: 34px; padding: 0 8px" @click="deleteScenario(scenario)" :aria-label="scenario.name + ' senaryosunu sil'">Sil</button>
+                  </div>
+                </template>
+              </div>
+            </section>
+
+            <!-- Teknik -->
+            <section x-show="tab === 'tech'" x-cloak role="tabpanel" aria-label="Teknik bilgiler">
+              <h2 class="group-title">Model</h2>
+              <div class="kv"><span>Kaynak</span><span class="min-w-0 break-all text-right" x-text="info.name"></span></div>
+              <div class="kv"><span>Vertex sayısı</span><span class="num" x-text="info.vertexCount"></span></div>
+              <div class="kv"><span>Doku</span><span x-text="info.hasTexture ? 'var' : 'yok'"></span></div>
+              <div class="kv"><span>Boyut</span><span class="num" x-text="info.sizeMm + ' mm'"></span></div>
+              <template x-for="stage in stageTimes" :key="stage.stage">
+                <div class="kv"><span x-text="stage.label"></span><span class="num" x-text="formatSeconds(stage.seconds) + ' sn'"></span></div>
+              </template>
+
+              <h2 class="group-title">Araç doğrulaması</h2>
+              <p class="note" style="margin-top: 0">Her araç uç değerlerinde çalıştırılır; kaydırıcıdaki değerin modelde gerçekten o kadar mm ya da derece değiştirdiği ölçülür.</p>
+              <button type="button" class="btn btn-outline mt-2 w-full" x-show="noseGroups.length && info.vertexCount" @click="verifyNose()">Doğrulamayı çalıştır</button>
+              <p x-show="verification.length" class="mt-2 font-bold" :style="{ color: verificationPassed ? 'var(--ok)' : '#8A4B08' }"
+                 x-text="verificationSummary"></p>
+              <table x-show="verification.length" class="data-table mt-1">
+                <thead><tr><th scope="col">Araç</th><th scope="col">Hata</th><th scope="col">Dönüş</th><th scope="col">Sonuç</th></tr></thead>
+                <tbody>
+                  <template x-for="row in verification" :key="row.tool_id">
+                    <tr>
+                      <th scope="row" style="font-weight: 400" x-text="row.name"></th>
+                      <td x-text="Number.isFinite(row.hata) ? row.hata.toFixed(3) + ' ' + row.unit : '—'"></td>
+                      <td x-text="row.max_dönüş.toFixed(0) + '°'"></td>
+                      <td :style="{ color: row.ok ? 'var(--ok)' : '#8A4B08', fontWeight: 700 }" x-text="row.ok ? 'Geçti' : 'Kaldı'"></td>
+                    </tr>
+                  </template>
+                </tbody>
+              </table>
+
+              <h2 class="group-title">Test modeli</h2>
+              <label class="dropzone" style="min-height: 84px">
+                <span class="text-sm font-bold">GLB dosyası seçin veya 3D alana bırakın</span>
+                <input type="file" accept=".glb,.gltf" class="sr-only" @change="onFile($event)" />
+              </label>
+            </section>
+
+            <!-- Köşe seçici (yalnız ?debug=picker) -->
+            <section x-show="tab === 'picker'" x-cloak role="tabpanel" aria-label="Köşe seçici">
+              <p x-show="!pickedVertex" class="note">Bir köşe seçmek için modele tıklayın.</p>
+              <div x-show="pickedVertex" class="mt-2 text-sm num">
+                <div class="kv"><span>Vertex</span><span x-text="pickedVertex?.vertex"></span></div>
+                <div class="kv"><span>X, Y, Z (mm)</span><span x-text="pickedVertex?.coordinatesMm.map(mm => mm.toFixed(2)).join(', ')"></span></div>
+                <div class="kv"><span>Uca göre (mm)</span><span x-text="pickedVertex?.offsetMm.map(mm => mm.toFixed(2)).join(', ')"></span></div>
+              </div>
+              <div class="mt-3 flex gap-2">
+                <select x-model="pickerAnchor" aria-label="Çapa adı" class="field">
+                  <option value="">Çapa seçin</option>
+                  <template x-for="name in pickerAnchorNames" :key="name"><option :value="name" x-text="name"></option></template>
+                </select>
+                <button type="button" class="btn btn-outline" @click="assignPickerAnchor()" :disabled="!pickedVertex || !pickerAnchor">Ata</button>
+              </div>
+              <button type="button" class="btn btn-outline mt-2 w-full" @click="exportPickerAnchors()" :disabled="!pickerAnchorNames.length">Çapa dosyasını indir</button>
+            </section>
           </div>
 
-          <label class="block cursor-pointer rounded-lg border-2 border-dashed border-gray-300 p-4 text-center text-sm text-gray-600 hover:border-blue-400 focus-within:border-blue-600">
-            GLB dosyası seç (test için)
-            <input type="file" accept=".glb,.gltf" class="sr-only" @change="onFile($event)" />
-          </label>
+          <div class="panel-footer" x-show="tab === 'tools' && noseGroups.length">
+            <button type="button" class="btn btn-outline" @click="undoNose()" :disabled="!canUndoNose" title="Cmd/Ctrl + Z">Geri al</button>
+            <button type="button" class="btn btn-outline" @click="redoNose()" :disabled="!canRedoNose" title="Cmd/Ctrl + Shift + Z">İleri al</button>
+            <button type="button" class="btn btn-outline" @click="resetNose()" :disabled="!hasNoseChanges">Sıfırla</button>
+          </div>
         </aside>
-      </main>
       </div>
     </div>
     <script type="module" src="/src/main.js"></script>

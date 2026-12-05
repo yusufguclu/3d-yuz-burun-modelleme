@@ -1,4 +1,4 @@
-import { BufferAttribute, Color, FrontSide, MeshBasicMaterial } from 'three'
+import { BufferAttribute, Color, FrontSide, MeshStandardMaterial } from 'three'
 
 const RANGE_METRES = 0.004
 const BLUE = new Color('#2563eb')
@@ -21,7 +21,8 @@ export class DifferenceMap {
     this.colors = new BufferAttribute(new Float32Array(this.after.count * 3), 3)
     this.geometry.setAttribute('color', this.colors)
     const material = Array.isArray(after.material) ? after.material[0] : after.material
-    this.material = new MeshBasicMaterial({ vertexColors: true, side: material?.side ?? FrontSide, toneMapped: false })
+    // Işıklı malzeme: renkler okunurken yüzün şekli de görünsün.
+    this.material = new MeshStandardMaterial({ vertexColors: true, roughness: 0.9, metalness: 0, side: material?.side ?? FrontSide })
     this.version = -1
   }
 

@@ -88,6 +88,14 @@ Birim "°" ise JSON'da "deg". `measurements.before` ve `measurements.after` öl�
 - deviation · Eğrilik düzeltme · % 0–100 · ön · ek (asimetrik kısmı yüzde kadar siler)
 - supratip · Uç üstü çukurluğu · mm ±2 · profil, çapraz · ek (pozitif değer −Z)
 
+
+## Tasarım ("muayene odası")
+- Renkler `src/style.css` başındaki CSS değişkenlerinde: --ink #1B2430, --muted #5F6B7A, --line #D9DFE6, --surface #FFFFFF, --ground #F4F6F9, --backdrop #DCE3EA (3D alan, klinik fotoğraf fonu), --marker #5A3FA0 (cerrahi kalem moru: seçili araç, ölçüm çizgileri, "Sonrası", aktif düğmeler). Tailwind mavisi kullanılmaz.
+- Yazı: Atkinson Hyperlegible Next (metin) + rakamlar için Public Sans (Atkinson'un sıfırı eğik çizgili, Ø ile karışmasın). Dosyalar `src/assets/fonts/`, lisanslar OFL. Sayılar tabular. BÜYÜK HARFLİ etiket yok; ondalık ayırıcı virgül.
+- Yerleşim: üst bar · sol ray (6 görünüm, 1–6) · ortada 3D alan (yüzen araç çubuğu, alt-solda değişiklik çipleri) · sağda sekmeli panel (Araçlar / Ölçümler / Senaryolar / Teknik; ?debug=picker'da Köşe). Mobilde (<900 px) sayfa kayar: alan, ray, panel alt alta.
+- Tek cesur öğe "kalem izi": `src/engine/penTrace.js`. Seçili aracın bölge ağırlıkları sonrası mesh'te yarı saydam morla görünür, 1,2 sn sonra söner. Dışa aktarma ve pafta `stripOverlays` ile bu katmanı çıkarır.
+- İşlevler: Tek görünümde Boşluk basılıyken öncesi; senaryolar (en fazla 3, localStorage, JSON'a ve paftaya adı yazılır); sunum modu (Esc ile çıkış, döner tabla ~20 sn/tur, reduced-motion'da kapalı); estetik oranlar (Goode 0,55–0,60, nazolabial 90–110°, nazofrontal 115–135°); slider'a çift tık o aracı sıfırlar.
+
 ## Durum (güncel tut)
 Bitti: sahne, 6 görünüm (1–6 kısayol), GLB yükleme + sürükle-bırak, yan yana/perde/tek karşılaştırma, yüz ve burun kadrajı, deformasyon motoru, 12 araç, çoklu referans görünüm, geri al/ileri al/sıfırla, verify(), ölçüm çizgileri (F15), fark haritası (F16), pafta PNG/PDF (F17), mobil düzen ve dokunma kontrolleri (F19), dışa aktarma, köşe seçici, yükleme ekranı + /api/check yerleşimi + kronometre + mock, purge, fotoğrafla örtüşme görünümü (kalibre kamera, saydamlık, kenar çizgileri ve 2B çapalar).
 Doğrulama bekliyor: gerçek model ve fotoğraflarla örtüşme kontrolü.

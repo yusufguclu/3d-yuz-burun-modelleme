@@ -3,6 +3,7 @@ import { clone } from 'three/addons/utils/SkeletonUtils.js'
 import { addStudioLights, standardViewPosition, VIEWS } from './engine/scene.js'
 import { MEASUREMENTS } from './engine/measurements.js'
 import { formatMeasurement, hasDisplayedDifference } from './measurementFormat.js'
+import { stripOverlays } from './modelExport.js'
 
 const WIDTH = 2806
 const HEIGHT = 1984
@@ -13,9 +14,9 @@ const CARD_HEIGHT = 532
 const FRAME_WIDTH = Math.floor((CARD_WIDTH - 36) / 2)
 const FRAME_HEIGHT = 418
 const FRAME_Y = 202
-const INK = '#172333'
-const SECONDARY = '#526276'
-const ACCENT = '#075985'
+const INK = '#1B2430'
+const SECONDARY = '#5F6B7A'
+const ACCENT = '#5A3FA0'
 const BORDER = '#dbe3eb'
 const LIGHT = '#f3f4f6'
 
@@ -44,7 +45,7 @@ function drawFrames(ctx, before, after, target) {
     scene.background = new Color(LIGHT)
     const camera = new PerspectiveCamera(30, FRAME_WIDTH / FRAME_HEIGHT, 0.005, 10)
     addStudioLights(scene, camera)
-    const models = [clone(before), clone(after)]
+    const models = [clone(before), stripOverlays(clone(after))]
     scene.add(...models)
     for (const [index, [view, { label }]] of Object.entries(VIEWS).entries()) {
       const x = MARGIN + (index % 3) * (CARD_WIDTH + GAP)
@@ -91,7 +92,7 @@ function drawMeasurements(ctx, x, y, width, values) {
   }
 }
 
-export function createPafta({ modelId, before, after, target, changes, measurements, date = new Date() }) {
+export function createPafta({ modelId, before, after, target, changes, measurements, scenario = null, date = new Date() }) {
   const canvas = document.createElement('canvas')
   canvas.width = WIDTH
   canvas.height = HEIGHT
@@ -111,7 +112,8 @@ export function createPafta({ modelId, before, after, target, changes, measureme
   const measureWidth = WIDTH - MARGIN - measureX
   panel(ctx, MARGIN, bottomY, changesWidth, 494)
   panel(ctx, measureX, bottomY, measureWidth, 494)
-  text(ctx, 'Uygulanan değişiklikler', MARGIN + 24, bottomY + 45, { size: 34, weight: 700 })
+  text(ctx, scenario ? `Uygulanan değişiklikler — ${scenario}` : 'Uygulanan değişiklikler', MARGIN + 24, bottomY + 45,
+    { size: 34, weight: 700, maxWidth: changesWidth - 48 })
   const entries = Object.values(changes)
   if (!entries.length) text(ctx, 'Değişiklik yok', MARGIN + 24, bottomY + 97, { size: 26, color: SECONDARY })
   for (const [index, { name, value, unit }] of entries.entries()) {
