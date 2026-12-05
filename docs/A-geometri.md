@@ -296,6 +296,15 @@ Süre: ısınmış ~1,1 sn (CPU), ısınma ~2,5 sn. Bölgeye göre en büyük ha
    - **Akışta (12 görünüm):** 4,78 → modlar 3,32 → serbest **2,79 mm**; burun noktası 1,05 → **0,82 mm**; düzgünlük 1,08 mm; toplam yer değiştirme maks 3,4 mm. Toplam 24,6 sn (geometri 9,1, burun 7,9, doku 13,3).
    - [ ] Akıştaki başlangıç farkı (4,78) geliştirmedekinden (3,30) neden büyük: 12 görünümlü oturtma (video kareleri) burnu mu geri çekiyor, yoksa video karesinin odak uzaklığı mı? İncele.
    - Kalan sistematik sapma +0,6–0,8 mm (model hafif geride).
+
+**Gerçek ±90° profil fotoğraflarıyla (yuz-tuna, 5 foto + video, 1200×1600):**
+- Video karesi (65° yarım profil) kemeri göstermiyordu: karede kök–uç doğrusundan öne çıkma yalnız 1,75 mm; algoritma o kareye ±0,5 mm oturuyordu ama veride kemer yoktu.
+- Profil fotoğrafında **saç perçemi** kaşın hemen üstünde 15–40 mm "alın" gibi görünüp hizalamayı bozuyordu → kontur noktasına sınıf etiketi (`skin`): hizalama ve burun ucu/kök tespiti yalnız **yüz teni** noktalarıyla; saç noktalarına 12 px'ten yakın ten noktaları ve çene altı (yüz maskesi altı + 15 mm) hariç; üst sınır burun kökü + 10 mm.
+- Burun ucu+kökü ICP sabitlemesi denendi, zararlı (model burnu farklı) → kapalı. Hata iki yönlü ölçülüyor (model→foto, foto→model). 90° yuvasındaki fotoğrafa açı öncülü (90° ± 10°), eğim ±10°. Profil görüntüsü uzun kenar ≤ 1200 px'e küçültülür.
+- Sağ profil fotoğrafı: 90°, hizalama **0,95 mm**; burun sırtında fark +4,5…+5,8 mm → serbest sonrası **+0,1…+1,6 mm** (sırt ~4–5 mm öne geldi). Sol profil fotoğrafı hizalanamadı (3–4 mm) → güvenlik eşiğiyle reddedildi.
+- Akışta: profil farkı 4,4 → 2,73 (modlar) → 2,35 mm (serbest), burun noktası 1,15 → 0,96 mm, düzgünlük 1,46 mm, toplam yer değiştirme maks 5 mm; toplam 32,5 sn (burun 9,9, doku 17,5).
+- Serbest adım düzgünlük sınırını aşarsa bir kez 3× yumuşaklıkla yeniden denenir.
+- [ ] Sol profil fotoğrafı neden hizalanmıyor (3–4 mm): poz, sakal ya da kontur; incele.
 7. [ ] **Önden düzeltme:** kanat tabanı genişliği ve burun orta hattının yanal sapması (ön fotoğraf noktalarından).
 8. [ ] **Bütünlük:** boyun deliğini kapat (alttan bakınca kafanın içi görünmesin), göz kürelerini koru; sivri/basamak/çatlak kontrolü.
 

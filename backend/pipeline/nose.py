@@ -33,6 +33,7 @@ MAX_CAM_MM = 2.5          # profil kamerasının burun dışı kontur hatası bu
 MAX_BORDER = 0.05         # yüz konturunun bu oranı kare kenarındaysa görünüm atlanır
 FREE_MAX_LMK_WORSE = 0.3  # serbest adım burun noktalarını bundan fazla kötüleştirirse uygulanmaz (mm)
 FREE_MAX_LAP_MM = 1.5     # serbest adımın düzgünlük (Laplace) üst sınırı (mm); üstü = sivri/basamak riski
+PROFILE_MAX_SIDE = 1200   # profil görüntüsü bu boyuta küçültülür (hassasiyet/hız dengesi, ölçüldü)
 
 
 @lru_cache(maxsize=1)
@@ -71,14 +72,22 @@ def refine_nose(geometry: Geometry, views: list[View], ctx: Context) -> Geometry
             continue
         vid = f"{v.slot or 'view'}#{v.index}"
         try:
-            obs = silhouette.observe(vid, v.image)
+            img = v.image
+            k = PROFILE_MAX_SIDE / max(img.shape[:2])
+            if k < 1:
+                import cv2
+
+                img = cv2.resize(img, (round(img.shape[1] * k), round(img.shape[0] * k)), interpolation=cv2.INTER_AREA)
+            obs = silhouette.observe(vid, img)
             fr = (obs.contour[:, 1] >= obs.face_rows[0]) & (obs.contour[:, 1] <= obs.face_rows[1])
             border = float(obs.border[fr].mean()) if fr.any() else 1.0
             if border > MAX_BORDER:
                 rep["profiles"].append({"view": vid, "skip": f"kadraj dışı (%{100 * border:.0f} kenarda)"})
                 continue
+            # kullanıcının/otomatiğin 90° yuvasına koyduğu FOTOĞRAF ≈ tam profil; video karesinin açısı bilinmez
+            prior = (90.0, 10.0) if v.kind == "image" and str(v.slot or "").endswith("90") else None
             cam = silhouette.fit_profile_camera(obs, verts, flame.faces_np, nb, fb, an["pronasale"], an["nasion"],
-                                                float(verts[an["glabella"], 1]), f35=f35)
+                                                float(verts[an["glabella"], 1]), f35=f35, yaw_prior=prior)
             cam_mm = cam.rms_px * cam.mm_per_px
             if cam_mm > MAX_CAM_MM:
                 rep["profiles"].append({"view": vid, "skip": f"hizalama zayıf ({cam_mm:.1f} mm)", "yaw": cam.yaw})
@@ -116,10 +125,19 @@ def refine_nose(geometry: Geometry, views: list[View], ctx: Context) -> Geometry
         from . import nose_free
 
         v3, frep = nose_free.fit(v2, flame, profiles, lviews)
+        if frep["smoothness_mm_max"] > FREE_MAX_LAP_MM:  # bir kez daha, 3 kat yumuşak
+            lam0 = nose_free.LAMBDA_L
+            try:
+                nose_free.LAMBDA_L = lam0 * 3
+                v3, frep = nose_free.fit(v2, flame, profiles, lviews)
+                frep["lambda_l"] = nose_free.LAMBDA_L
+            finally:
+                nose_free.LAMBDA_L = lam0
         f0, f1 = frep["iter0"], frep[f"iter{nose_free.ITERS}"]
         free = {"profile_mm_before": round(f0["profile_mm_mean"], 2), "profile_mm_after": round(f1["profile_mm_mean"], 2),
                 "landmark_mm_before": round(f0["landmark_mm_mean"] or 0, 2), "landmark_mm_after": round(f1["landmark_mm_mean"] or 0, 2),
-                "smoothness_mm_max": round(frep["smoothness_mm_max"], 2), "max_disp_mm": round(f1["max_disp_mm"], 2)}
+                "smoothness_mm_max": round(frep["smoothness_mm_max"], 2), "max_disp_mm": round(f1["max_disp_mm"], 2),
+                "lambda_l": frep.get("lambda_l", nose_free.LAMBDA_L)}
         ok = (f1["profile_mm_mean"] < f0["profile_mm_mean"]
               and (f1["landmark_mm_mean"] or 0) <= (f0["landmark_mm_mean"] or 0) + FREE_MAX_LMK_WORSE
               and frep["smoothness_mm_max"] <= FREE_MAX_LAP_MM)

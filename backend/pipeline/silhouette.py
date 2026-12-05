@@ -98,6 +98,7 @@ class ProfileObs:
     face_rows: tuple[int, int]   # yüz teni maskesinin satır aralığı
     mask: np.ndarray             # (H, W) bool baş maskesi
     border: np.ndarray           # (N,) bool: kontur noktası kare kenarına değiyor (kadraj dışı olabilir)
+    skin: np.ndarray | None = None  # (N,) bool: kontur noktası yüz teni (saç sınırı değil: perçem, sakal)
 
 
 def observe(view_id: str, rgb: np.ndarray) -> ProfileObs:
@@ -109,7 +110,13 @@ def observe(view_id: str, rgb: np.ndarray) -> ProfileObs:
     c = front_contour(mask, d)
     w = rgb.shape[1]
     border = (c[:, 0] <= BORDER_PX) | (c[:, 0] >= w - BORDER_PX)
-    return ProfileObs(view_id, (w, rgb.shape[0]), d, c, rows, mask, border)
+    # kontur noktasının hemen içindeki 3 pikselden biri yüz teniyse "ten" (saç sınırı değil)
+    xi = np.clip(np.round(c[:, 0] - 0.5 * d).astype(int), 0, w - 1)
+    yi = np.clip(c[:, 1].astype(int), 0, rgb.shape[0] - 1)
+    skin = np.zeros(len(c), bool)
+    for k in range(3):
+        skin |= cat[yi, np.clip(xi - d * k, 0, w - 1)] == FACE_SKIN
+    return ProfileObs(view_id, (w, rgb.shape[0]), d, c, rows, mask, border, skin)
 
 
 def render_mask(verts_px: np.ndarray, z: np.ndarray, faces: np.ndarray, wh: tuple[int, int]) -> np.ndarray:
@@ -136,13 +143,16 @@ def _rot_x(deg: float) -> np.ndarray:
 R_FRONT = np.diag([1.0, -1.0, -1.0])  # FLAME (Y yukarı, +Z yüz) -> OpenCV kamera (y aşağı, z ileri), karşıdan
 
 
-def _umeyama2d(src: np.ndarray, dst: np.ndarray) -> tuple[float, np.ndarray, np.ndarray]:
-    ms, md = src.mean(0), dst.mean(0)
+def _umeyama2d(src: np.ndarray, dst: np.ndarray, w: np.ndarray | None = None) -> tuple[float, np.ndarray, np.ndarray]:
+    """Ağırlıklı 2B benzerlik: dst ≈ s R src + T."""
+    w = np.ones(len(src)) if w is None else np.asarray(w, np.float64)
+    w = w / w.sum()
+    ms, md = w @ src, w @ dst
     a, b = src - ms, dst - md
-    u, sig, vt = np.linalg.svd(b.T @ a / len(src))
+    u, sig, vt = np.linalg.svd((b * w[:, None]).T @ a)
     d = np.diag([1, np.sign(np.linalg.det(u @ vt))])
     r = u @ d @ vt
-    s = float(np.trace(np.diag(sig) @ d) / a.var(0).sum())
+    s = float(np.trace(np.diag(sig) @ d) / (w @ (a ** 2).sum(1)))
     return s, r, md - s * r @ ms
 
 
@@ -178,7 +188,8 @@ def image_nose_points(obs: ProfileObs) -> tuple[np.ndarray, np.ndarray]:
     """Fotoğraf konturunda burun ucu (yüzün alt %70'inde en önde) ve burun kökü (uç ile alın arasında en geri)."""
     fr0, fr1 = obs.face_rows
     h = fr1 - fr0
-    c = obs.contour[~obs.border]
+    keep = ~obs.border & (obs.skin if obs.skin is not None else True)
+    c = obs.contour[keep]
     proj = c[:, 0] * obs.direction
     low = (c[:, 1] >= fr0 + 0.3 * h) & (c[:, 1] <= fr1)
     tip = c[low][np.argmax(proj[low])]
@@ -189,28 +200,45 @@ def image_nose_points(obs: ProfileObs) -> tuple[np.ndarray, np.ndarray]:
     return tip, nasion
 
 
+HAIR_MARGIN_PX = 12   # saç sınırına bu kadar satır yakın ten noktaları hizalamaya katılmaz
+CHIN_MARGIN_M = 0.015  # yüz maskesinin altından bu kadar yukarısı (çene altı/boyun, sakal gölgesi hariç)
+ANCHOR_WEIGHT = 0.0   # burun ucu+kökü ICP sabitlemesi: ölçüldü, model burnu farklı olduğu için zararlı (2-3 -> 4-5 mm)
+
+
 def fit_profile_camera(obs: ProfileObs, verts: np.ndarray, faces: np.ndarray, nose_y_band: tuple[float, float],
                        face_y_band: tuple[float, float], tip_vid: int, nasion_vid: int, glabella_y: float,
-                       f35: float = 26.0, yaws=None, pitches=None, iters: int = 20) -> ProfileCamera:
+                       f35: float = 26.0, yaw_prior: tuple[float, float] | None = None,
+                       yaws=None, pitches=None, iters: int = 20) -> ProfileCamera:
     """Profil kamerası: burun ucu + kökü ile başlangıç, sonra burun dışı konturda 2B benzerlik ICP'si.
 
     Hizalama bölgesi: kaş (glabella + 5 mm) ile burun bandı üstü (burun kökü) ve burun bandı altı ile
     çene. Kaş üstü (perçem/saç) ve burun bandı katılmaz; burun sonra bu kameraya göre oturtulur.
-    Arama kabadan inceye: yan açı 55–105° / eğim ±20° 10° adımla, sonra en iyinin çevresinde 5° adımla.
+    Burun ucu ve kökü eşleşmesi ICP'ye de ağırlıklı katılır (ölçek/konum kaymasın; bölge küçük, çenede
+    sakal olabilir). Puan = iki yönlü kontur hatası (mm) + açı öncülü:
+    yaw_prior (ortalama, σ): kullanıcının 90° yuvasına koyduğu fotoğrafta (90, 10); yoksa öncül yok.
+    Eğim ±10° (öncül σ 10°). Arama kabadan inceye (10° sonra 5°).
     """
     if yaws is None and pitches is None:
+        lo = 70 if yaw_prior else 60
         coarse = fit_profile_camera(obs, verts, faces, nose_y_band, face_y_band, tip_vid, nasion_vid, glabella_y,
-                                    f35, range(55, 106, 10), range(-20, 21, 10), iters)
+                                    f35, yaw_prior, range(lo, 106, 10), (-10, 0, 10), iters)
         return fit_profile_camera(obs, verts, faces, nose_y_band, face_y_band, tip_vid, nasion_vid, glabella_y, f35,
-                                  [coarse.yaw - 5, coarse.yaw, coarse.yaw + 5],
-                                  [coarse.pitch - 5, coarse.pitch, coarse.pitch + 5], iters)
+                                  yaw_prior, [coarse.yaw - 5, coarse.yaw, coarse.yaw + 5],
+                                  sorted({max(-10, coarse.pitch - 5), coarse.pitch, min(10, coarse.pitch + 5)}), iters)
     w, h = obs.wh
     f = f35 / 36.0 * max(w, h)
     c = np.array([w / 2, h / 2])
     tip_i, nas_i = image_nose_points(obs)
-    allimg = obs.contour[~obs.border]
+    ok_pts = ~obs.border
+    if obs.skin is not None:
+        # saç sınırı (perçem, sakal) ve ona HAIR_MARGIN_PX satırdan yakın ten noktaları hizalamaya katılmaz:
+        # perçemin hemen altında alın görünmez, ten konturu saç sınırında kesilir
+        hair_y = obs.contour[~obs.skin, 1]
+        near_hair = (np.abs(obs.contour[:, 1][:, None] - hair_y[None, :]) < HAIR_MARGIN_PX).any(1) if len(hair_y) else False
+        ok_pts &= obs.skin & ~near_hair
+    allimg = obs.contour[ok_pts]
     yn0, yn1 = nose_y_band
-    top = glabella_y + 0.005
+    top = min(glabella_y + 0.005, float(verts[nasion_vid, 1]) + 0.010)   # kaş üstü/perçem bölgesi hariç
     best = None
     for yaw in yaws:
         for pitch in pitches:
@@ -221,14 +249,15 @@ def fit_profile_camera(obs: ProfileObs, verts: np.ndarray, faces: np.ndarray, no
                 continue
             band = (verts[:, 1] <= yn1) & (verts[:, 1] >= yn0)
             ny0, ny1 = p[band, 1].min(), p[band, 1].max()
-            fb = (verts[:, 1] <= top) & (verts[:, 1] >= face_y_band[0])
+            fb = (verts[:, 1] <= top) & (verts[:, 1] >= face_y_band[0] + CHIN_MARGIN_M)
             fy0, fy1 = p[fb, 1].min(), p[fb, 1].max()
             src_all = mc[(mc[:, 1] >= fy0) & (mc[:, 1] <= fy1)]
             src = src_all[(src_all[:, 1] < ny0) | (src_all[:, 1] > ny1)][::2]   # ICP için yarı yoğunluk
             if len(src) < 10:
                 continue
-            # başlangıç: model burun ucu/kökü -> fotoğraf burun ucu/kökü (2 nokta = tam benzerlik)
-            s, r2, T = _umeyama2d(np.stack([p[tip_vid], p[nasion_vid]]), np.stack([tip_i, nas_i]))
+            anc_src = np.stack([p[tip_vid], p[nasion_vid]])
+            anc_dst = np.stack([tip_i, nas_i])
+            s, r2, T = _umeyama2d(anc_src, anc_dst)
             for _ in range(iters):
                 q = s * src @ r2.T + T
                 img = allimg[(allimg[:, 1] >= q[:, 1].min() - 5) & (allimg[:, 1] <= q[:, 1].max() + 5)]
@@ -240,15 +269,28 @@ def fit_profile_camera(obs: ProfileObs, verts: np.ndarray, faces: np.ndarray, no
                 ok = dist_px < max(6.0, np.percentile(dist_px, 85))
                 if ok.sum() < 10:
                     break
-                s, r2, T = _umeyama2d(src[ok], img[j[ok]])
+                wa = ANCHOR_WEIGHT * ok.sum()
+                s, r2, T = _umeyama2d(np.vstack([src[ok], anc_src]), np.vstack([img[j[ok]], anc_dst]),
+                                      np.concatenate([np.ones(ok.sum()), [wa, wa]]))
             q = s * src @ r2.T + T
-            img = allimg[(allimg[:, 1] >= q[:, 1].min() - 5) & (allimg[:, 1] <= q[:, 1].max() + 5)]
-            d = np.sqrt(((q[:, None, :] - img[None, :, :]) ** 2).sum(-1).min(1))
-            rms = float(np.sqrt(np.mean(np.minimum(d, 30.0) ** 2)))
-            if best is None or rms < best[0]:
-                z = float(np.median((verts @ R.T + t)[:, 2]))
-                best = (rms, ProfileCamera(float(yaw), float(pitch), R, t, f, float(c[0]), float(c[1]), (s, r2, T), rms,
-                                           z / f / s * 1000.0, s * mc @ r2.T + T))
+            # iki yönlü hata: model→foto ve (aynı satır aralığında, burun bandı dışı) foto→model
+            qn = s * src_all @ r2.T + T
+            nb0, nb1 = (s * np.array([[0, ny0], [0, ny1]]) @ r2.T + T)[:, 1]
+            img = allimg[(allimg[:, 1] >= qn[:, 1].min()) & (allimg[:, 1] <= qn[:, 1].max())
+                         & ((allimg[:, 1] < min(nb0, nb1)) | (allimg[:, 1] > max(nb0, nb1)))]
+            if len(img) < 10:
+                continue
+            d_mi = np.sqrt(((q[:, None, :] - img[None, :, :]) ** 2).sum(-1).min(1))
+            d_im = np.sqrt(((img[:, None, :] - q[None, :, :]) ** 2).sum(-1).min(1))
+            rms = float(np.sqrt((np.mean(np.minimum(d_mi, 30.0) ** 2) + np.mean(np.minimum(d_im, 30.0) ** 2)) / 2))
+            z = float(np.median((verts @ R.T + t)[:, 2]))
+            mmpp = z / f / s * 1000.0
+            score = rms * mmpp + 0.3 * (pitch / 10.0) ** 2
+            if yaw_prior:
+                score += 0.5 * ((yaw - yaw_prior[0]) / yaw_prior[1]) ** 2
+            if best is None or score < best[0]:
+                best = (score, ProfileCamera(float(yaw), float(pitch), R, t, f, float(c[0]), float(c[1]), (s, r2, T), rms,
+                                             mmpp, s * mc @ r2.T + T))
     if best is None:
         raise ValueError("profil kamerası bulunamadı")
     return best[1]
