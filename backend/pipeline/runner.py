@@ -109,6 +109,25 @@ def _public_view(v: View) -> dict:
     return d
 
 
+def _template_geometry(geometry: Geometry, ctx: Context) -> Geometry:
+    """Fit yoksa doku için assets/flame_base.obj köşelerini (5023) verir; kaynak "template" kalır.
+
+    Yalnız doku/dışa aktarma için: çapalar ve kameralar boş kalır (B kamerayı solvePnP ile bulur).
+    """
+    from .uv_cache import DEFAULT_BASE_OBJ, load_obj_geometry
+
+    if not DEFAULT_BASE_OBJ.exists():
+        return geometry
+    verts, faces = load_obj_geometry(DEFAULT_BASE_OBJ)
+    if verts.shape != (5023, 3):
+        ctx.debug["texture_template"] = f"flame_base.obj beklenmeyen boyut: {verts.shape}"
+        return geometry
+    geometry.vertices, geometry.faces = verts, faces
+    geometry.source = "template"
+    ctx.debug["texture_template"] = "fit yok: doku için şablon köşeleri kullanıldı"
+    return geometry
+
+
 def run(views: list[View], ctx: Context) -> dict:
     t_all = time.perf_counter()
     timer = StageTimer(ctx)
@@ -137,6 +156,11 @@ def run(views: list[View], ctx: Context) -> dict:
                 ctx.warnings.append(qc.warn(
                     "qc_unavailable", "Yüz kontrolü şu an çalışmıyor; fotoğraflar kontrol edilmeden kullanıldı."))
             frame_views: list[View] = []
+            # Güvenli mod videoyu kapatır; ama fotoğraf hiç yoksa video tek kaynak, kapatmak
+            # "ön fotoğraf bulunamadı" hatasına düşürür. O durumda kareler kullanılır.
+            if ctx.safe_mode and not any(v.kind == "image" for v in views):
+                ctx.allow_frames = True
+                ctx.debug["safe_mode_video"] = "yalnız video: güvenli modda kareler kullanıldı (siluet kapalı)"
             for v in views:
                 if v.kind == "image":
                     res = qc.analyze_image(v.image, slot_hint=v.slot)
@@ -154,7 +178,7 @@ def run(views: list[View], ctx: Context) -> dict:
                         v.roles.append("silhouette")
                 elif v.kind == "video":
                     v.slot, v.slot_source = "video", v.slot_source or "auto"
-                    if ctx.safe_mode:
+                    if ctx.safe_mode and not ctx.allow_frames:
                         v.qc = {"skipped": "safe_mode"}
                         continue
                     try:
@@ -167,6 +191,12 @@ def run(views: list[View], ctx: Context) -> dict:
                         log.warning("video %d okunamadı: %s", v.index, exc)
                         ctx.warnings.append(qc.warn(
                             "video_unreadable", f"“{v.filename}” videosu okunamadı; video olmadan devam edildi."))
+            # Ön fotoğraf yoksa (yalnız video) videonun ön karesi dokuya da girsin; yoksa yüzün
+            # önü yalnız 45° karelerden boyanır. Ön fotoğraf varsa o daha net, kare yalnız noktalar için.
+            if not any(v.kind == "image" and v.slot == "front" and v.qc.get("face_found") for v in views):
+                for fv in frame_views:
+                    if fv.slot == "front" and "texture" not in fv.roles:
+                        fv.roles.append("texture")
             views.extend(frame_views)  # seçilen video kareleri A ve B'ye fotoğraf gibi gider
             ctx.debug["video_frames"] = len(frame_views)
 
@@ -207,7 +237,11 @@ def run(views: list[View], ctx: Context) -> dict:
         # 4) Doku (B) --------------------------------------------------------
         with timer.stage("texture", "Doku oluşturulamadı; model dokusuz gösteriliyor."):
             if geometry.vertices is None:
-                ctx.debug["texture"] = "geometri yok (şablon): doku atlandı"
+                # Oturtma yok (torch/GPU yok ya da hata): şablon köşeleriyle yine de kişinin
+                # fotoğraflarından doku pişir. Şekil genel kalır, doku kişiye özgü olur.
+                geometry = _template_geometry(geometry, ctx)
+            if geometry.vertices is None:
+                ctx.debug["texture"] = "geometri yok (şablon OBJ da yok): doku atlandı"
             else:
                 from . import texture  # B
                 bake = getattr(texture, "bake_texture", None)
@@ -224,7 +258,8 @@ def run(views: list[View], ctx: Context) -> dict:
                 paths = export.export_textured_model(
                     ctx.out_dir, ctx.model_id, geometry.vertices, tex.rgb, cameras=geometry.cameras)
                 b_meta = json.loads(Path(paths["json"]).read_text(encoding="utf-8"))
-                geometry.anchors = geometry.anchors or b_meta.get("anchors", {})
+                if geometry.source == "fit":  # şablonun çapaları kişinin ölçüsü değil; boş kalsın
+                    geometry.anchors = geometry.anchors or b_meta.get("anchors", {})
                 export_meta = {k: b_meta[k] for k in ("axes", "topology") if k in b_meta}
                 exported = {"glb": paths["glb"], "source": geometry.source}
             else:

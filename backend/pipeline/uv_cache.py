@@ -24,6 +24,17 @@ DEFAULT_UV_JSON = ROOT / "assets" / "flame_uv.json"
 DEFAULT_CACHE_DIR = ROOT / "backend" / "cache"
 CACHE_VERSION = "v3_harmonic"
 
+_MEM_TEMPLATE_CACHE: dict[tuple[str, str], UVTemplate] = {}
+_MEM_RASTER_CACHE: dict[tuple[int, str], UVRasterCache] = {}
+_MEM_BASE_GEOM: dict[str, tuple[np.ndarray, np.ndarray]] = {}
+_MEM_BASE_POS_NRM: dict[int, tuple[np.ndarray, np.ndarray]] = {}
+_MEM_GPU_RASTER: dict[int, tuple[object, object]] = {}
+
+try:
+    import torch as _torch  # type: ignore
+except Exception:
+    _torch = None
+
 
 @dataclass(frozen=True)
 class UVTemplate:
@@ -47,7 +58,10 @@ class UVRasterCache:
 
 
 def load_obj_geometry(obj_path: Path = DEFAULT_BASE_OBJ) -> tuple[np.ndarray, np.ndarray]:
-    """OBJ dosyasından köşe (N, 3) ve üçgen (F, 3) dizilerini okur."""
+    """OBJ dosyasından köşe (N, 3) ve üçgen (F, 3) dizilerini okur (RAM önbellekli)."""
+    key = str(obj_path.resolve())
+    if key in _MEM_BASE_GEOM:
+        return _MEM_BASE_GEOM[key]
     verts: list[list[float]] = []
     faces: list[list[int]] = []
     with obj_path.open("r", encoding="utf-8") as fh:
@@ -58,7 +72,9 @@ def load_obj_geometry(obj_path: Path = DEFAULT_BASE_OBJ) -> tuple[np.ndarray, np
             elif line.startswith("f "):
                 parts = line.split()[1:4]
                 faces.append([int(p.split("/")[0]) - 1 for p in parts])
-    return np.asarray(verts, dtype=np.float32), np.asarray(faces, dtype=np.uint32)
+    res = (np.asarray(verts, dtype=np.float32), np.asarray(faces, dtype=np.uint32))
+    _MEM_BASE_GEOM[key] = res
+    return res
 
 
 def compute_vertex_normals(vertices: np.ndarray, faces: np.ndarray) -> np.ndarray:
@@ -388,31 +404,40 @@ def build_or_load_uv_template(
 ) -> UVTemplate:
     """Ortak UV şablonunu önce `assets/flame_uv.json`'dan yükler, yoksa harmonik UV üretir."""
     del resolution, padding
+    mem_key = (str(base_obj.resolve()), str(uv_json.resolve()))
+    if mem_key in _MEM_TEMPLATE_CACHE:
+        return _MEM_TEMPLATE_CACHE[mem_key]
+
     base_verts, base_faces = load_obj_geometry(base_obj)
 
     from_json = _load_uv_from_json(uv_json, base_faces)
     if from_json is not None:
+        _MEM_TEMPLATE_CACHE[mem_key] = from_json
         return from_json
 
     cache_dir.mkdir(parents=True, exist_ok=True)
     cache_path = cache_dir / f"uv_template_{CACHE_VERSION}.npz"
     if cache_path.exists():
         data = np.load(cache_path)
-        return UVTemplate(
+        tpl = UVTemplate(
             vmapping=data["vmapping"],
             uv_faces=data["uv_faces"],
             uvs=data["uvs"],
             base_faces=base_faces,
         )
+        _MEM_TEMPLATE_CACHE[mem_key] = tpl
+        return tpl
 
     vmapping, uv_faces, uvs = generate_seam_free_flame_uv(base_verts, base_faces)
     np.savez_compressed(cache_path, vmapping=vmapping, uv_faces=uv_faces, uvs=uvs)
-    return UVTemplate(
+    tpl = UVTemplate(
         vmapping=vmapping,
         uv_faces=uv_faces,
         uvs=uvs,
         base_faces=base_faces,
     )
+    _MEM_TEMPLATE_CACHE[mem_key] = tpl
+    return tpl
 
 
 def build_or_load_uv_raster_cache(
@@ -422,20 +447,26 @@ def build_or_load_uv_raster_cache(
     uv_json: Path = DEFAULT_UV_JSON,
 ) -> UVRasterCache:
     """`size × size` UV ızgarası için barisentrik rasterleştirme önbelleğini üretir/yükler."""
-    cache_dir.mkdir(parents=True, exist_ok=True)
-    # UV değiştiğinde önbelleğin bayatlamaması için köşe+üçgen+özet imzalı anahtar kullan
+    del uv_json
     sig = f"{len(uv_template.uvs)}_{int(uv_template.uv_faces[0].sum())}_{round(float(uv_template.uvs[0, 0]), 4)}"
+    mem_key = (size, sig)
+    if mem_key in _MEM_RASTER_CACHE:
+        return _MEM_RASTER_CACHE[mem_key]
+
+    cache_dir.mkdir(parents=True, exist_ok=True)
     cache_path = cache_dir / f"uv_raster_{CACHE_VERSION}_{size}_{sig}.npz"
 
     if cache_path.exists():
         data = np.load(cache_path)
-        return UVRasterCache(
+        rc = UVRasterCache(
             size=int(data["size"]),
             py=data["py"],
             px=data["px"],
             tri_idx=data["tri_idx"],
             bary=data["bary"],
         )
+        _MEM_RASTER_CACHE[mem_key] = rc
+        return rc
 
     uvs = uv_template.uvs
     faces = uv_template.uv_faces
@@ -492,7 +523,9 @@ def build_or_load_uv_raster_cache(
     py = valid_y.astype(np.uint16)
     px = valid_x.astype(np.uint16)
     np.savez(cache_path, size=np.int32(size), py=py, px=px, tri_idx=tri_idx, bary=bary)
-    return UVRasterCache(size=size, py=py, px=px, tri_idx=tri_idx, bary=bary)
+    rc = UVRasterCache(size=size, py=py, px=px, tri_idx=tri_idx, bary=bary)
+    _MEM_RASTER_CACHE[mem_key] = rc
+    return rc
 
 
 def sample_texel_geometry(
@@ -501,23 +534,60 @@ def sample_texel_geometry(
     raster_cache: UVRasterCache,
 ) -> tuple[np.ndarray, np.ndarray]:
     """5.023 köşeli mesh için her geçerli texel'in 3D konum ve normalini döndürür."""
+    base_v = _MEM_BASE_GEOM.get(str(DEFAULT_BASE_OBJ.resolve()))
+    if base_v is None and DEFAULT_BASE_OBJ.exists():
+        base_v = load_obj_geometry(DEFAULT_BASE_OBJ)
+    if (
+        base_v is not None
+        and raster_cache.size in _MEM_BASE_POS_NRM
+        and vertices_5023.shape == base_v[0].shape
+        and np.array_equal(vertices_5023, base_v[0])
+    ):
+        return _MEM_BASE_POS_NRM[raster_cache.size]
+
     normals_5023 = compute_vertex_normals(vertices_5023, uv_template.base_faces)
     uv_verts = vertices_5023[uv_template.vmapping]
     uv_norms = normals_5023[uv_template.vmapping]
 
-    tris = uv_template.uv_faces[raster_cache.tri_idx]
-    b = raster_cache.bary
+    if _torch is not None and _torch.cuda.is_available():
+        if raster_cache.size not in _MEM_GPU_RASTER:
+            tris_np = uv_template.uv_faces[raster_cache.tri_idx].astype(np.int64)
+            _MEM_GPU_RASTER[raster_cache.size] = (
+                _torch.from_numpy(tris_np).to("cuda", non_blocking=True),
+                _torch.from_numpy(raster_cache.bary).to("cuda", non_blocking=True),
+            )
+        tris_t, b_t = _MEM_GPU_RASTER[raster_cache.size]
+        uv_v_t = _torch.from_numpy(np.ascontiguousarray(uv_verts, dtype=np.float32)).to("cuda")
+        uv_n_t = _torch.from_numpy(np.ascontiguousarray(uv_norms, dtype=np.float32)).to("cuda")
+        pos_t = (
+            b_t[:, 0:1] * uv_v_t[tris_t[:, 0]]
+            + b_t[:, 1:2] * uv_v_t[tris_t[:, 1]]
+            + b_t[:, 2:3] * uv_v_t[tris_t[:, 2]]
+        )
+        nrm_t = (
+            b_t[:, 0:1] * uv_n_t[tris_t[:, 0]]
+            + b_t[:, 1:2] * uv_n_t[tris_t[:, 1]]
+            + b_t[:, 2:3] * uv_n_t[tris_t[:, 2]]
+        )
+        nrm_t = nrm_t / _torch.linalg.norm(nrm_t, dim=1, keepdim=True).clamp_min(1e-12)
+        pos = pos_t.cpu().numpy()
+        nrm = nrm_t.cpu().numpy()
+    else:
+        tris = uv_template.uv_faces[raster_cache.tri_idx]
+        b = raster_cache.bary
 
-    pos = (
-        b[:, 0:1] * uv_verts[tris[:, 0]]
-        + b[:, 1:2] * uv_verts[tris[:, 1]]
-        + b[:, 2:3] * uv_verts[tris[:, 2]]
-    )
-    nrm = (
-        b[:, 0:1] * uv_norms[tris[:, 0]]
-        + b[:, 1:2] * uv_norms[tris[:, 1]]
-        + b[:, 2:3] * uv_norms[tris[:, 2]]
-    )
-    nrm_len = np.linalg.norm(nrm, axis=1, keepdims=True).clip(min=1e-12)
-    nrm = (nrm / nrm_len).astype(np.float32)
-    return pos.astype(np.float32), nrm
+        pos = (
+            b[:, 0:1] * uv_verts[tris[:, 0]]
+            + b[:, 1:2] * uv_verts[tris[:, 1]]
+            + b[:, 2:3] * uv_verts[tris[:, 2]]
+        ).astype(np.float32)
+        nrm = (
+            b[:, 0:1] * uv_norms[tris[:, 0]]
+            + b[:, 1:2] * uv_norms[tris[:, 1]]
+            + b[:, 2:3] * uv_norms[tris[:, 2]]
+        )
+        nrm_len = np.linalg.norm(nrm, axis=1, keepdims=True).clip(min=1e-12)
+        nrm = (nrm / nrm_len).astype(np.float32)
+    if base_v is not None and vertices_5023.shape == base_v[0].shape and np.array_equal(vertices_5023, base_v[0]):
+        _MEM_BASE_POS_NRM[raster_cache.size] = (pos, nrm)
+    return pos, nrm

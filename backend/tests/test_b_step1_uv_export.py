@@ -109,6 +109,14 @@ def main() -> None:
     max_v_diff = float(np.max(np.abs(uv_glb[:, 1] - (1.0 - tpl.uvs[:, 1]))))
     assert max_v_diff < 1e-5, f"GLB UV V-ekseni uyuşmazlığı: {max_v_diff}"
 
+    # _FLAME_INDEX kontrolü (C'nin NoseDeformer / çapa eşlemesi için şart)
+    assert "_FLAME_INDEX" in prim["attributes"], prim["attributes"]
+    fi_acc = gltf["accessors"][prim["attributes"]["_FLAME_INDEX"]]
+    fi_bv = gltf["bufferViews"][fi_acc["bufferView"]]
+    fi_offset = fi_bv.get("byteOffset", 0) + fi_acc.get("byteOffset", 0)
+    fi_glb = np.frombuffer(bin_blob, dtype=np.float32, count=fi_acc["count"], offset=fi_offset)
+    assert np.array_equal(np.round(fi_glb).astype(np.uint32), tpl.vmapping), "_FLAME_INDEX vmapping ile uyuşmuyor"
+
     # trimesh ile tekrar yükle
     loaded = trimesh.load(paths["glb"], force="mesh", process=False)
     assert len(loaded.vertices) == len(tpl.vmapping)
