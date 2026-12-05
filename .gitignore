@@ -1,0 +1,29 @@
+# Kişisel veri - yüz fotoğrafları ve üretilen modeller ASLA repoya girmez
+workspace/
+data/
+dev_set/
+test_set/
+*.jpg
+*.jpeg
+*.png
+*.mp4
+*.mov
+!assets/*.png
+
+# FLAME model dosyaları
+*.pkl
+*.npz
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# Node
+node_modules/
+dist/
+
+# Sistem
+.DS_Store
+.env
