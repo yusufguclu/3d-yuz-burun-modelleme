@@ -38,13 +38,14 @@ VIDEO_EXTS = {".mov", ".mp4", ".m4v"}
 LANDMARK_MAX_SIDE = 1280
 
 # --- Yuvalar ---------------------------------------------------------------
-SLOTS = ["front", "right_45", "left_45", "right_90", "left_90", "video"]
+SLOTS = ["front", "right_45", "left_45", "right_90", "left_90", "bottom", "video"]
 SLOT_LABELS_TR = {
     "front": "Ön",
     "right_45": "Sağ 45°",
     "left_45": "Sol 45°",
     "right_90": "Sağ 90° (profil)",
     "left_90": "Sol 90° (profil)",
+    "bottom": "Alt açı (burun altı)",
     "video": "Video",
 }
 # Eski yazımlar da kabul edilir (right45 → right_45 vb.).
@@ -64,6 +65,7 @@ def normalize_slot(value: str | None) -> str | None:
 YAW_FRONT_MAX = 15.0
 YAW_DIAGONAL_MIN = 25.0
 YAW_DIAGONAL_MAX = 60.0  # bunun üstü profil (90)
+PITCH_BOTTOM_MIN = 15.0  # kameranın aşağıdan yukarıya (çene/burun altına) baktığı alt açı eşiği
 
 # SAĞ-SOL İŞARETİ — TEK YER BURASI.
 # Ham yaw MediaPipe dönüşüm matrisinden gelir: atan2(R[0,2], R[2,2]).

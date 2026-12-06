@@ -36,6 +36,7 @@ const ANGLES = [
   { id: 'left_45', label: 'Sol çapraz', angle: -45, core: true },
   { id: 'right_90', label: 'Sağ profil', angle: 90 },
   { id: 'left_90', label: 'Sol profil', angle: -90 },
+  { id: 'bottom', label: 'Alt açı', angle: 0 },
 ]
 const ANGLE_IDS = ANGLES.map(angle => angle.id)
 const MIN_PHOTOS = 3
@@ -424,6 +425,7 @@ Alpine.data('app', () => ({
 
   viewIcon(key) { return VIEW_ICONS[key] ?? VIEW_ICONS.front },
   slotIcon(slot) {
+    if (slot.id === 'bottom') return VIEW_ICONS.bottom
     const angle = Math.abs(slot.angle ?? 0)
     return angle === 90 ? VIEW_ICONS.right90 : angle === 45 ? VIEW_ICONS.right45 : VIEW_ICONS.front
   },

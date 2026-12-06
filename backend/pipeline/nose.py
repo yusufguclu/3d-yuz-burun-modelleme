@@ -219,6 +219,9 @@ def refine_nose(geometry: Geometry, views: list[View], ctx: Context) -> Geometry
             v = by_index.get(cam.get("view_index"))
             if v is None or v.image is None or v.landmarks is None or v.index in sil_views_used:
                 continue
+            # Gerçek 90° profil varken video çapraz konturlarını atla; yoksa video karelerini mutlaka koru.
+            if has_true_profile and v.kind == "frame":
+                continue
             vid = f"{v.slot or 'view'}#{v.index}"
             try:
                 lm = np.asarray(v.landmarks)

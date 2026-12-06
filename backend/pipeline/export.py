@@ -88,7 +88,9 @@ def write_obj_mtl_png(
     mtl_path = out_dir / "model.mtl"
     png_path = out_dir / "texture.png"
 
-    Image.fromarray(np.clip(texture_rgb, 0, 255).astype(np.uint8), mode="RGB").save(png_path, format="PNG")
+    Image.fromarray(np.clip(texture_rgb, 0, 255).astype(np.uint8), mode="RGB").save(
+        png_path, format="PNG", compress_level=1
+    )
 
     mtl_text = (
         "# 3D Yüz ve Burun Modelleme\n"

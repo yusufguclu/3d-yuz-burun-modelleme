@@ -9,7 +9,7 @@ from __future__ import annotations
 import numpy as np
 
 from . import config, landmarks, pose
-from .io import iter_video_frames, resize_max_side
+from .io import extract_video_frames_by_index, iter_video_frames, resize_max_side
 
 # Kaba eşikler (TODO: ekip fotoğraflarıyla ayarla)
 MIN_IMAGE_SIDE = 640
@@ -25,9 +25,11 @@ def warn(code: str, message: str) -> dict:
     return {"code": code, "message": message}
 
 
-def slot_from_yaw(yaw: float) -> tuple[str, dict | None]:
-    """Yaw (derece, YAW_SIGN uygulanmış) → yuva. Ara bölgede uyarı da döner."""
+def slot_from_yaw(yaw: float, pitch: float | None = None) -> tuple[str, dict | None]:
+    """Yaw ve isteğe bağlı pitch (derece) → yuva. Alt açı ve ara bölgede uygun atamayı yapar."""
     a = abs(yaw)
+    if pitch is not None and pitch >= config.PITCH_BOTTOM_MIN and a <= 22.0:
+        return "bottom", None
     side = "right" if yaw > 0 else "left"
     if a < config.YAW_FRONT_MAX:
         return "front", None
@@ -215,7 +217,7 @@ def analyze_image(rgb: np.ndarray, slot_hint: str | None = None) -> dict:
         out["yaw"] = round(face.yaw, 1)
         out["pitch"] = round(face.pitch, 1)
         out["roll"] = round(face.roll, 1)
-        slot, wmsg = slot_from_yaw(face.yaw)
+        slot, wmsg = slot_from_yaw(face.yaw, face.pitch)
         out["slot_guess"] = slot
         if wmsg:
             W.append(wmsg)
@@ -259,7 +261,7 @@ def analyze_image(rgb: np.ndarray, slot_hint: str | None = None) -> dict:
 # --- Video -----------------------------------------------------------------
 
 YAW_BUCKET_DEG = 15.0
-YAW_BUCKET_LIMIT = 75.0
+YAW_BUCKET_LIMIT = 85.0
 
 
 # Yüz bulunamayan kare, son görülen |yaw| bu değerin üstündeyse "profil adayı" sayılır
@@ -267,12 +269,14 @@ YAW_BUCKET_LIMIT = 75.0
 PROFILE_CANDIDATE_MIN_YAW = 50.0
 
 
-def _put_profile(best: dict, side: str, t: float, sharp: float, frame, keep_images: bool) -> None:
+def _put_profile(
+    best: dict, side: str, t: float, sharp: float, frame, keep_images: bool, frame_idx: int = -1
+) -> None:
     key = ("profile", side)
     if key in best and sharp <= best[key]["sharpness"]:
         return
     best[key] = {"t": round(t, 2), "yaw": None, "bucket": 90.0 if side == "right" else -90.0,
-                 "side": side, "face": False, "sharpness": round(sharp, 1)}
+                 "side": side, "face": False, "sharpness": round(sharp, 1), "_idx": frame_idx}
     if keep_images and frame is not None:
         best[key]["_image"] = frame.copy()
 
@@ -293,7 +297,7 @@ def analyze_video(path, fps: float = 3.0, max_frames: int = 120, keep_images: bo
     detector_ok = True
     last_yaw: float | None = None
     lead: dict | None = None  # ilk yüzlü kareden önceki en keskin yüzsüz kare
-    for t, frame in iter_video_frames(path, fps=fps, max_frames=max_frames):
+    for frame_idx, (t, frame) in enumerate(iter_video_frames(path, fps=fps, max_frames=max_frames)):
         out["sampled"] += 1
         out["height"], out["width"] = int(frame.shape[0]), int(frame.shape[1])
         if not detector_ok:
@@ -309,35 +313,48 @@ def analyze_video(path, fps: float = 3.0, max_frames: int = 120, keep_images: bo
             if last_yaw is None:
                 # Video profilde başlıyor olabilir: tarafı ilk yüzlü karede belli olur.
                 if lead is None or sharp > lead["sharpness"]:
-                    lead = {"t": round(t, 2), "sharpness": round(sharp, 1),
+                    lead = {"t": round(t, 2), "sharpness": round(sharp, 1), "_idx": frame_idx,
                             "_image": frame.copy() if keep_images else None}
             elif abs(last_yaw) >= PROFILE_CANDIDATE_MIN_YAW:
-                _put_profile(best, "right" if last_yaw > 0 else "left", t, sharp, frame, keep_images)
+                _put_profile(best, "right" if last_yaw > 0 else "left", t, sharp, frame, keep_images, frame_idx=frame_idx)
             continue
         f = faces[0]
         if last_yaw is not None and abs(last_yaw) >= PROFILE_CANDIDATE_MIN_YAW and f.yaw is not None and abs(f.yaw) < 35.0:
             prof_v = pose.profile_side(frame)
             if prof_v is not None and prof_v["is_profile"] and prof_v["ratio"] >= 2.2:
-                _put_profile(best, "right" if last_yaw > 0 else "left", t, _blur_score(frame), frame, keep_images)
+                _put_profile(best, "right" if last_yaw > 0 else "left", t, _blur_score(frame), frame, keep_images, frame_idx=frame_idx)
                 continue
         if last_yaw is None and lead is not None and abs(f.yaw) >= PROFILE_CANDIDATE_MIN_YAW:
             _put_profile(best, "right" if f.yaw > 0 else "left", lead["t"], lead["sharpness"],
-                         lead["_image"], keep_images)
+                         lead["_image"], keep_images, frame_idx=lead["_idx"])
         lead = None
         last_yaw = f.yaw
         out["with_face"] += 1
         out["yaws"].append(round(f.yaw, 1))
-        if abs(f.yaw) > YAW_BUCKET_LIMIT + YAW_BUCKET_DEG / 2:
+        if abs(f.yaw) > YAW_BUCKET_LIMIT:
             continue
         b = int(round(f.yaw / YAW_BUCKET_DEG))
         sharp = _blur_score(_face_crop(frame, f))
         if b not in best or sharp > best[b]["sharpness"]:
-            best[b] = {"t": round(t, 2), "yaw": round(f.yaw, 1), "bucket": b * YAW_BUCKET_DEG,
+            best[b] = {"t": round(t, 2), "yaw": round(f.yaw, 1), "pitch": round(f.pitch, 1) if f.pitch is not None else None,
+                       "bucket": b * YAW_BUCKET_DEG,
                        "side": "front" if b == 0 else ("right" if b > 0 else "left"),
-                       "face": True, "sharpness": round(sharp, 1)}
+                       "face": True, "sharpness": round(sharp, 1), "_idx": frame_idx}
             if keep_images:
                 best[b]["_image"] = frame.copy()
                 best[b]["_face"] = f
+    if keep_images and best:
+        hi_indices = {int(e["_idx"]) for e in best.values() if e.get("_idx", -1) >= 0}
+        try:
+            hi_frames = extract_video_frames_by_index(path, hi_indices, fps=fps, max_side=2160)
+        except Exception:
+            hi_frames = {}
+        for e in best.values():
+            hi = hi_frames.get(e.get("_idx"))
+            if hi is not None:
+                e["_image"] = hi
+    for e in best.values():
+        e.pop("_idx", None)
     out["selected"] = sorted(best.values(), key=lambda e: e["bucket"])
     out["profile_candidates"] = sum(1 for e in out["selected"] if not e["face"])
     if out["yaws"]:

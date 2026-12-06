@@ -385,20 +385,23 @@ def _lid_weights(template: np.ndarray, nose_vertices=None, nose_weights=None) ->
 
 
 def _front_view_index(cameras: list[dict]) -> int | None:
-    """Dokuda göz için esas alınan ön fotoğrafa en yakın oturtma görünümü (video karesi değil)."""
-    best, best_key = None, None
-    for i, cam in enumerate(cameras):
-        if cam.get("kind", "image") != "image":
-            continue
-        n = np.asarray(cam["R"], np.float64) @ np.array([0.0, 0.0, 1.0])
-        yaw = abs(math.degrees(math.atan2(n[0], -n[2])))
-        pitch = abs(math.degrees(math.asin(float(np.clip(-n[1], -1.0, 1.0)))))
-        if yaw > 20.0 or pitch > 20.0:
-            continue
-        key = (cam.get("slot") != "front", yaw + 1.5 * pitch + float(cam.get("reproj_error_px") or 0.0))
-        if best_key is None or key < best_key:
-            best, best_key = i, key
-    return best
+    """Dokuda göz için esas alınan ön fotoğrafa en yakın oturtma görünümü; yoksa en düz video karesi."""
+    for kind_filter in ("image", "frame"):
+        best, best_key = None, None
+        for i, cam in enumerate(cameras):
+            if cam.get("kind", "image") != kind_filter:
+                continue
+            n = np.asarray(cam["R"], np.float64) @ np.array([0.0, 0.0, 1.0])
+            yaw = abs(math.degrees(math.atan2(n[0], -n[2])))
+            pitch = abs(math.degrees(math.asin(float(np.clip(-n[1], -1.0, 1.0)))))
+            if yaw > 20.0 or pitch > 20.0:
+                continue
+            key = (cam.get("slot") != "front", yaw + 1.5 * pitch + float(cam.get("reproj_error_px") or 0.0))
+            if best_key is None or key < best_key:
+                best, best_key = i, key
+        if best is not None:
+            return best
+    return None
 
 
 def _bake_front_eyelids(verts: np.ndarray, flame: Flame, psi, s: float, view_name: str | None = None

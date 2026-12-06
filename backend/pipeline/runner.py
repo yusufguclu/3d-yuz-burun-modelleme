@@ -71,7 +71,7 @@ def _frame_views(video: View, selected: list[dict], start: int) -> list[View]:
             fv.slot = qc.slot_from_yaw(yaw)[0]
             fv.roles.append("landmarks")
             if abs(yaw) >= config.YAW_DIAGONAL_MAX:
-                fv.roles.append("silhouette")
+                fv.roles.extend(["silhouette", "texture"])
             elif abs(yaw) >= config.YAW_FRONT_MAX:
                 fv.roles.append("texture")
         else:  # yüzsüz profil adayı: taraf son yaw'dan; Pose varsa onunla doğrula
@@ -192,11 +192,10 @@ def run(views: list[View], ctx: Context) -> dict:
                         log.warning("video %d okunamadı: %s", v.index, exc)
                         ctx.warnings.append(qc.warn(
                             "video_unreadable", f"“{v.filename}” videosu okunamadı; video olmadan devam edildi."))
-            # Ön fotoğraf yoksa (yalnız video) videonun ön karesi dokuya da girsin; yoksa yüzün
-            # önü yalnız 45° karelerden boyanır. Ön fotoğraf varsa o daha net, kare yalnız noktalar için.
+            # Ön fotoğraf yoksa (yalnız video) ön ve yan profil karelerini de dokuya dahil et
             if not any(v.kind == "image" and v.slot == "front" and v.qc.get("face_found") for v in views):
                 for fv in frame_views:
-                    if fv.slot == "front" and "texture" not in fv.roles:
+                    if (fv.slot == "front" or fv.slot in ("left_90", "right_90")) and "texture" not in fv.roles:
                         fv.roles.append("texture")
             views.extend(frame_views)  # seçilen video kareleri A ve B'ye fotoğraf gibi gider
             ctx.debug["video_frames"] = len(frame_views)
