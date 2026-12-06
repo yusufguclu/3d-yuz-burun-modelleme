@@ -1,6 +1,7 @@
 """Saç hacmi (hair_volume.py) sentetik testleri. Kullanım: python -m backend.tests.test_hair_volume"""
 from __future__ import annotations
 
+import os
 import pickle
 import time
 
@@ -9,7 +10,9 @@ import numpy as np
 
 from backend.pipeline import hair_volume, silhouette
 from backend.pipeline.hair_volume import HeadObs, scalp_weights, smoothstep
+from backend.pipeline.context import Context, Geometry
 from backend.pipeline.hair_volume import inflate_scalp as _inflate_scalp
+from backend.pipeline.hair_volume import refine_hair
 from backend.pipeline.uv_cache import DEFAULT_BASE_OBJ, ROOT, compute_vertex_normals, load_obj_geometry
 
 V0, F = load_obj_geometry(DEFAULT_BASE_OBJ)
@@ -150,6 +153,26 @@ def test_needs_two_views():                                   # odak 5
     V, rep = inflate_scalp(V0, F, _obs(V_true, (0.0,)))
     assert not rep["applied"] and "görünüm" in rep["reason"]
     assert np.array_equal(V, V0)
+
+
+def _ctx(safe: bool) -> Context:
+    tmp = ROOT / "workspace" / "debug" / "hair_test"
+    return Context("hair_test", out_dir=tmp, work_dir=tmp, safe_mode=safe)
+
+
+def test_refine_hair_switches():
+    g = Geometry(vertices=V0.copy(), faces=F, cameras=[], metrics={})
+    os.environ["BURUN_HAIR"] = "0"
+    try:
+        assert np.array_equal(refine_hair(g, [], _ctx(False)).vertices, V0)
+        assert g.metrics["hair"]["reason"] == "kapalı (BURUN_HAIR=0)"
+    finally:
+        os.environ.pop("BURUN_HAIR")
+    refine_hair(g, [], _ctx(True))
+    assert g.metrics["hair"]["reason"] == "güvenli mod"
+    refine_hair(g, [], _ctx(False))
+    assert g.metrics["hair"]["reason"] == "kamera yok"
+    assert np.array_equal(g.vertices, V0)
 
 
 def main():

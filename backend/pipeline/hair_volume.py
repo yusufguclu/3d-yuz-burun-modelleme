@@ -16,7 +16,10 @@ Birim metre; Y yukarı, +Z yüzün baktığı yön, +X kişinin solu.
 """
 from __future__ import annotations
 
+import logging
+import os
 import pickle
+import time
 from dataclasses import dataclass
 from functools import lru_cache
 from itertools import combinations
@@ -36,6 +39,7 @@ SCALP_MIN_Y = -0.040   # şablonda bu yüksekliğin altındaki kafa derisi köş
 FALLOFF_MM = 15.0      # tabanın kenarından bu kadar içeride ağırlık 1 olur
 _EXCLUDE = ("face", "forehead", "left_ear", "right_ear", "neck")
 
+MAX_VIEWS = 4           # segmentasyon görünüm başına ~100 ms: sınır süreyi tutar
 MAX_MM = 35.0           # saç hacmi tavanı: uzun saç omuza inse de kafa derisi bundan fazla şişmez
 TRIM_MM = 45.0          # siluete bundan uzak veri satırı atılır (yanlış segmentasyon, at kuyruğu)
 HAIR_DATA_MIN_Y = 0.02  # şablonda bu yüksekliğin altı (kulak hizası) veri vermez: uzun saç sayılmaz
@@ -333,3 +337,56 @@ def inflate_scalp(verts: np.ndarray, faces: np.ndarray, obs: list[HeadObs]) -> t
     out[idx] = Vn[idx]
     rep["applied"] = True
     return out, rep
+
+
+# ---------------------------------------------------------------- akışa bağlama
+
+log = logging.getLogger("burun.hair")
+
+
+def _pick_views(geometry, views):
+    """(View, kamera) çiftleri: önce fotoğraflar (ön ilk, sonra |yaw| büyükten), azsa en keskin kareler."""
+    by_idx = {v.index: v for v in views}
+    pairs = [(by_idx[c["view_index"]], c) for c in geometry.cameras if c.get("view_index") in by_idx]
+    pairs = [(v, c) for v, c in pairs if v.image is not None]
+    imgs = [(v, c) for v, c in pairs if v.kind == "image"]
+    imgs.sort(key=lambda p: (not (p[0].slot == "front"), -abs(p[0].yaw or 0.0)))
+    if imgs and imgs[0][0].slot != "front":  # ön yoksa en küçük |yaw| ilk
+        front = min(imgs, key=lambda p: abs(p[0].yaw or 0.0))
+        imgs.remove(front)
+        imgs.insert(0, front)
+    chosen = imgs[:MAX_VIEWS]
+    if len(chosen) < 2:
+        frames = sorted((p for p in pairs if p[0].kind == "frame"),
+                        key=lambda p: -float((p[0].qc or {}).get("sharpness") or 0.0))
+        chosen += frames[: 3 - len(chosen)]
+    return chosen
+
+
+def refine_hair(geometry, views, ctx):
+    """Kafa derisini baş siluetine şişirir; `geometry.vertices` yerinde değişir, rapor `metrics["hair"]`."""
+    t0 = time.perf_counter()
+
+    def skip(reason):
+        geometry.metrics["hair"] = {"applied": False, "reason": reason}
+        return geometry
+
+    if os.environ.get("BURUN_HAIR") == "0":
+        return skip("kapalı (BURUN_HAIR=0)")
+    if ctx.safe_mode:
+        return skip("güvenli mod")
+    if not silhouette.available():
+        return skip("segmentasyon modeli yok")
+    if not geometry.cameras:
+        return skip("kamera yok")
+    try:
+        chosen = _pick_views(geometry, views)
+        obs = [observe_head(f"{v.index}", v.image, c) for v, c in chosen]
+        new_v, rep = inflate_scalp(geometry.vertices, geometry.faces, obs)
+        geometry.vertices = new_v
+        rep["ms"] = round((time.perf_counter() - t0) * 1000, 1)
+        geometry.metrics["hair"] = rep
+    except Exception as exc:  # saç yüzünden oturtma asla düşmez
+        log.warning("saç hacmi atlandı: %s: %s", type(exc).__name__, exc)
+        return skip(f"{type(exc).__name__}: {exc}")
+    return geometry
