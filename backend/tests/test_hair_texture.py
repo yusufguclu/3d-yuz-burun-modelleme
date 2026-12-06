@@ -1,6 +1,7 @@
 """Kafa derisindeki saç dokusu (texture.py) sentetik testleri. Kullanım: python -m backend.tests.test_hair_texture"""
 from __future__ import annotations
 
+import inspect
 import os
 
 import cv2
@@ -221,6 +222,27 @@ def test_scalp_shows_photo_hair():
             assert s_off["hair_mode"] == "photo"
     finally:
         texture._HAS_CUDA = saved
+
+
+def test_scalp_seen_pct():
+    """scalp_seen_pct yalnız gerçekten görülen kafa derisini sayar; scalp_photo_pct görülmeyen texel'lerin
+    dolgu rampasındaki α < 0.5 bandını da saydığı için ondan büyük ya da eşittir."""
+    saved = texture._HAS_CUDA
+    try:
+        for cuda in _paths():
+            texture._HAS_CUDA = cuda
+            _, s = blend_multiview_texture(V0, [_synthetic_front_view(True)], buzzcut_scalp=False)
+            print(f"  {'cuda' if cuda else 'cpu'}: scalp_seen_pct {s['scalp_seen_pct']} / "
+                  f"scalp_photo_pct {s['scalp_photo_pct']}")
+            assert 0.0 < s["scalp_seen_pct"] <= s["scalp_photo_pct"]
+    finally:
+        texture._HAS_CUDA = saved
+
+
+def test_photo_mode_defaults():
+    """Varsayılan her katmanda gerçek saç kipi: blend, CUDA harmanı ve dolgu aynı varsayılanı taşır."""
+    for fn in (texture.blend_multiview_texture, texture._blend_multiview_cuda, texture._fill_unseen_and_dilate):
+        assert inspect.signature(fn).parameters["buzzcut_scalp"].default is False, fn.__name__
 
 
 def test_unseen_back_filled_with_hair_tone():

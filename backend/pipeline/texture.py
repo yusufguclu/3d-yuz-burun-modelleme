@@ -935,7 +935,7 @@ def _fill_unseen_and_dilate(
     pos: np.ndarray,
     rc: UVRasterCache,
     hair_color_rgb: np.ndarray | None = None,
-    buzzcut_scalp: bool = True,
+    buzzcut_scalp: bool = False,
     dilate_px: int = 8,
     ear_mask: np.ndarray | None = None,
     eyelid_mask: np.ndarray | None = None,
@@ -945,7 +945,8 @@ def _fill_unseen_and_dilate(
     """Görülmeyen alanları temiz kenarla doldurur, boyun/çene-altı dikişini eşitler, saçlı deriyi gölgeler ve 8 px genişletir.
 
     `scalp_w` texel başına kafa derisi ağırlığıdır (verilmezse burada hesaplanır). `stats` verilirse
-    `scalp_photo_pct` (kafa derisinde fotoğrafın kaldığı texel yüzdesi) yazılır.
+    `scalp_photo_pct` (kafa derisinde fotoğrafın baskın kaldığı texel yüzdesi, α < 0.5) ve
+    `scalp_seen_pct` (kafa derisinde bir görünümün gerçekten gördüğü texel yüzdesi) yazılır.
     """
     # Görünürlük/yaka/boğaz sınırındaki karanlık kenar saçaklarını temizle (çene altı sakalı 3x3 ile koru)
     clean_face = (cv2.erode(seen_mask.astype(np.uint8), np.ones((3, 3), dtype=np.uint8), iterations=1) > 0) & uv_island_mask
@@ -1130,8 +1131,12 @@ def _fill_unseen_and_dilate(
 
     if stats is not None:
         on_scalp = a_tex > 0.5
+        # α < 0.5, görülen kenar yakınındaki görülmemiş dolgu rampası bandını da sayar (görülen: scalp_seen_pct)
         stats["scalp_photo_pct"] = (
             round(100.0 * float(np.mean(alpha[on_scalp] < 0.5)), 1) if np.any(on_scalp) else 0.0
+        )
+        stats["scalp_seen_pct"] = (
+            round(100.0 * float(np.mean(seen_texels[on_scalp])), 1) if np.any(on_scalp) else 0.0
         )
 
     # UV adası dışını komşu ada kenar rengiyle 8 px genişlet, kalan boşlukları sıcak ten tonuyla doldur
@@ -1187,7 +1192,7 @@ def _blend_multiview_cuda(
     use_multiband: bool,
     front_center_boost: float = 4.0,
     ear_mask: np.ndarray | None = None,
-    buzzcut_scalp: bool = True,
+    buzzcut_scalp: bool = False,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """CUDA GPU üzerinde çok açılı örnekleme, pozlama eşitleme ve 5 seviyeli Laplace harmanlaması.
 
@@ -1613,6 +1618,7 @@ def blend_multiview_texture(
         "accel": accel_mode,
         "hair_mode": "buzzcut" if buzzcut_scalp else "photo",
         "scalp_photo_pct": fill_stats["scalp_photo_pct"],
+        "scalp_seen_pct": fill_stats["scalp_seen_pct"],
     }
     return final_tex, stats
 
