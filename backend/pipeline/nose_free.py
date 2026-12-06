@@ -53,7 +53,8 @@ def _laplacian(faces: np.ndarray, nose_idx: np.ndarray, n_all: int):
 
 
 def fit(verts: np.ndarray, flame, profiles: list, landmark_views: list,
-        row_tol_px: float = 2.5) -> tuple[np.ndarray, dict]:
+        row_tol_px: float = 2.5,
+        ray_profiles: list | None = None, subnasale_vid: int | None = None) -> tuple[np.ndarray, dict]:
     """Serbest burun düzeltmesi. profiles: [(ProfileObs, ProfileCamera, (y0, y1))];
     landmark_views: [(cam dict, pts_px (478, 2), ...)]. Döner: (yeni köşeler, rapor)."""
     import torch
@@ -81,9 +82,21 @@ def fit(verts: np.ndarray, flame, profiles: list, landmark_views: list,
         for c, sgn in enumerate((-1.0, 1.0, 1.0)):
             M[3 * i + c, 3 * i + c] += 1.0
             M[3 * i + c, 3 * j + c] -= sgn
+    vn_n = v_n0[idx].astype(np.float64)
+    vn_n /= np.clip(np.linalg.norm(vn_n, axis=1, keepdims=True), 1e-8, None)
+    T_pen = np.zeros((3 * n, 3 * n), dtype=np.float64)
+    for i in range(n):
+        ti = np.eye(3) - np.outer(vn_n[i], vn_n[i])
+        T_pen[3 * i:3 * i + 3, 3 * i:3 * i + 3] = 0.25 * (w[i] ** 2) * ti
     P_pen = (LAMBDA_L * (L3 * Wd).T @ (L3 * Wd) + LAMBDA_S * np.diag(Wd ** 2)
-             + LAMBDA_M * (M * Wd).T @ (M * Wd))
+             + LAMBDA_M * (M * Wd).T @ (M * Wd) + T_pen)
+    if subnasale_vid is not None and ray_profiles:
+        j_sub = loc.get(int(subnasale_vid))
+        if j_sub is not None:
+            P_pen[3 * j_sub + 1, 3 * j_sub + 1] += 1.44 * (w[j_sub] ** 2)
 
+    has_prof = bool(ray_profiles)
+    n_lviews = len(landmark_views)
     delta = np.zeros(3 * n)
     report = {}
     for it in range(ITERS + 1):
@@ -123,6 +136,37 @@ def fit(verts: np.ndarray, flame, profiles: list, landmark_views: list,
             A_blocks.append(A_prof)
             b_blocks.append((w_p * hub_p) * r)
 
+        for item_r in (ray_profiles or ()):
+            _, q_u, nrm_u, cam_r, w_src = item_r
+            if len(q_u) == 0:
+                continue
+            w_u = float(getattr(w_src, "weight", w_src)) * 1.5
+            w_r = np.sqrt(W_PROFILE * w_u)
+            pv, J = nose_contour.jac_profile(cam_r, v[idx])
+            max_d = 18.0 if not cam_r.mm_per_px else min(28.0, max(16.0, 7.5 / cam_r.mm_per_px))
+            ok, t_r, a, b_e, s_r, k_r = nose_contour.normal_rays(pv, edges, q_u, nrm_u, max_dist_px=max_d)
+            if not ok.any():
+                continue
+            a, b_e, s_r, k_r = a[ok], b_e[ok], s_r[ok], k_r[ok]
+            r = -t_r[ok] * cam_r.mm_per_px
+            prof_res.extend(r.tolist())
+            prof_w.extend([w_u] * len(r))
+            if it == ITERS:
+                continue
+            hub_r = np.sqrt(np.minimum(1.0, HUBER_PROF_MM / np.maximum(np.abs(r), 1e-6)))
+            ga, gb = nose_contour.normal_grads(J, a, b_e, s_r, k_r, nrm_u[ok])
+            A_ray = np.zeros((len(r), 3 * n), dtype=np.float64)
+            r_idx = np.arange(len(r))
+            fac = (w_r * hub_r) * cam_r.mm_per_px
+            A_ray[r_idx, 3 * a] += fac * ga[:, 0] * w[a]
+            A_ray[r_idx, 3 * a + 1] += fac * ga[:, 1] * w[a]
+            A_ray[r_idx, 3 * a + 2] += fac * ga[:, 2] * w[a]
+            A_ray[r_idx, 3 * b_e] += fac * gb[:, 0] * w[b_e]
+            A_ray[r_idx, 3 * b_e + 1] += fac * gb[:, 1] * w[b_e]
+            A_ray[r_idx, 3 * b_e + 2] += fac * gb[:, 2] * w[b_e]
+            A_blocks.append(A_ray)
+            b_blocks.append((w_r * hub_r) * r)
+
         for item in landmark_views:
             cam, pts = item[0], item[1]
             kind = item[2] if len(item) >= 3 else "image"
@@ -131,27 +175,29 @@ def fit(verts: np.ndarray, flame, profiles: list, landmark_views: list,
             vis_idx = np.flatnonzero(lw > 0)
             if not len(vis_idx):
                 continue
+            lv_scale, ax_s = nose_contour.landmark_axis_scales(cam, P, has_prof, n_lviews)
             p0, Jl, z = nose_contour.jac_cam(cam, P)
             mm = z / cam["f"] * 1000.0
             r = (pts[flame.lmk.mp_ids[nose_l]] - p0) * mm[:, None]
             rn = np.linalg.norm(r, axis=1)
             lmk_res.extend(rn[vis_idx].tolist())
-            lmk_w.extend(lw[vis_idx].tolist())
+            lmk_w.extend((lw[vis_idx] * lv_scale).tolist())
             if it == ITERS:
                 continue
             for li in vis_idx:
                 l = nose_l[li]
                 hub_l = min(1.0, HUBER_LMK_MM / max(float(rn[li]), 1e-6))
-                wl = np.sqrt(W_LANDMARK * float(lw[li]) * hub_l)
+                wl = np.sqrt(W_LANDMARK * float(lw[li]) * hub_l) * lv_scale
                 for a_ in range(2):
+                    wa = wl * float(np.sqrt(ax_s[li, a_]))
                     row = np.zeros(3 * n)
                     for corner, bc in zip(lmk_f[l], lmk_b[l]):
                         j = loc.get(int(corner))
                         if j is not None:
                             row[3 * j:3 * j + 3] += bc * Jl[li, a_] * mm[li] * w[j]
                     if row.any():
-                        A_blocks.append(wl * row[None, :])
-                        b_blocks.append(np.array([wl * r[li, a_]]))
+                        A_blocks.append(wa * row[None, :])
+                        b_blocks.append(np.array([wa * r[li, a_]]))
 
         w_sum = float(np.sum(prof_w)) if prof_w else 0.0
         lw_sum = float(np.sum(lmk_w)) if lmk_w else 0.0
