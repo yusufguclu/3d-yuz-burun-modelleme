@@ -29,7 +29,9 @@ export async function exportGlb(model) {
   const snapshot = stripOverlays(clone(model))
   snapshot.visible = true
   snapshot.traverse(object => {
-    if (object.isMesh) object.geometry = object.geometry.clone()
+    if (!object.isMesh) return
+    object.geometry = object.geometry.clone()
+    object.geometry.deleteAttribute('normal0')   // ekran içi ışık uyarlaması, modele ait değil
   })
   // Sahnedeki metre ölçeğini glTF'ye doğrudan aktar.
   snapshot.updateMatrixWorld(true)

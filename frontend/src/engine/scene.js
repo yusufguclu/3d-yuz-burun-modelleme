@@ -9,6 +9,7 @@ import { OrbitControls } from 'three/addons/controls/OrbitControls.js'
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js'
 import { clone } from 'three/addons/utils/SkeletonUtils.js'
 import { DifferenceMap } from './differenceMap.js'
+import { StretchMap } from './stretchMap.js'
 import { createPhotoCamera } from './photoCamera.js'
 import { PenTrace } from './penTrace.js'
 
@@ -84,6 +85,7 @@ export class Viewer {
     this.layout = 'split'
     this.curtainPosition = 0.5
     this.differenceMap = null
+    this.stretchMap = null
     this.headMesh = null       // kafanın ana mesh'i (deformasyon bunun üzerinde yapılacak)
     this.center = new THREE.Vector3()
     this.radius = 0.12         // kafa yarıçapı (metre), model yüklenince güncellenir
@@ -204,7 +206,20 @@ export class Viewer {
     this.curtainPosition = THREE.MathUtils.clamp(fraction, 0, 1)
   }
 
+  // Deri gerilme haritası; fark haritasıyla aynı anda açık olmaz.
+  setStretchMap(enabled) {
+    if (enabled && !this.stretchMap && this.beforeHeadMesh && this.headMesh) {
+      this.setDifferenceMap(false)
+      this.stretchMap = new StretchMap(this.beforeHeadMesh, this.headMesh)
+    } else if (!enabled && this.stretchMap) {
+      this.stretchMap.dispose()
+      this.stretchMap = null
+    }
+    return this.stretchMap !== null
+  }
+
   setDifferenceMap(enabled) {
+    if (enabled && this.stretchMap) this.setStretchMap(false)
     if (enabled && !this.differenceMap && this.beforeHeadMesh && this.headMesh) {
       this.differenceMap = new DifferenceMap(this.beforeHeadMesh, this.headMesh)
     } else if (!enabled && this.differenceMap) {
@@ -243,7 +258,7 @@ export class Viewer {
     if (this._tween) this._stepTween(dt)
     this.penTrace.tick(dt, {
       reducedMotion: reducedMotion.matches,
-      suppressed: Boolean(this.differenceMap || this.photoComparison),
+      suppressed: Boolean(this.differenceMap || this.stretchMap || this.photoComparison),
     })
     this.controls.update(dt)
     this._render()
@@ -280,8 +295,9 @@ export class Viewer {
       this.onComparisonPass(pass)
       renderer.setViewport(pass.x, 0, pass.width, height)
       if (compare) renderer.setScissor(pass.clipX, 0, pass.clipWidth, height)
-      if (!pass.before && this.differenceMap) {
-        this.differenceMap.render(() => renderer.render(this.scene, this.camera))
+      const overlay = this.differenceMap ?? this.stretchMap
+      if (!pass.before && overlay) {
+        overlay.render(() => renderer.render(this.scene, this.camera))
       } else {
         renderer.render(this.scene, this.camera)
       }
@@ -340,6 +356,7 @@ export class Viewer {
   _setModel(obj) {
     this.clearPhotoComparison()
     this.setDifferenceMap(false)
+    this.setStretchMap(false)
     this.penTrace.detach()
     if (this.model) this.scene.remove(this.model)
     if (this.beforeModel) {

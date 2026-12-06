@@ -4,6 +4,8 @@ import { Vector3 } from 'three'
 import { Viewer, VIEWS } from './engine/scene.js'
 import { photoAnchorPoints } from './engine/photoCamera.js'
 import { NoseDeformer } from './engine/noseTools.js'
+import { enableRelight, setRelight, syncBeforeNormals } from './engine/skinRelight.js'
+import { STRETCH_RANGE } from './engine/stretchMap.js'
 import { VertexPicker } from './engine/vertexPicker.js'
 import { downloadFile, downloadJson, exportGlb, exportObj, exportTexture, makeChangesDocument } from './modelExport.js'
 import { renderPickerLabels } from './pickerLabels.js'
@@ -219,6 +221,10 @@ Alpine.data('app', () => ({
   photoMessage: '',
   photoRequest: 0,
   differenceMapOn: false,
+  stretchMapOn: false,
+  stretchStats: null,
+  stretchRangePct: Math.round(STRETCH_RANGE * 100),
+  relightOn: true,
   measurementsVisible: false,
   measurementRows: MEASUREMENTS,
   measurementValues: { before: {}, after: {} },
@@ -394,6 +400,8 @@ Alpine.data('app', () => ({
       this.info = viewer.info()
       this.currentView = viewer.currentView
       this.differenceMapOn = false
+      this.stretchMapOn = false
+      this.stretchStats = null
       this.exportError = ''
       this.initNose()
     }
@@ -603,6 +611,10 @@ Alpine.data('app', () => ({
     viewer.noseDeformer = this.noseConfig && head
       ? new NoseDeformer(head, Alpine.raw(this.noseConfig), map, noseMask, modelAnchors, flameAnchors)
       : null
+    if (viewer.noseDeformer) {
+      enableRelight(head, this.relightOn)
+      syncBeforeNormals(viewer.beforeHeadMesh, head)
+    }
     modelMeasurements = viewer.noseDeformer && viewer.beforeHeadMesh
       ? new ModelMeasurements(viewer.beforeHeadMesh, head, viewer.noseDeformer)
       : null
@@ -843,6 +855,7 @@ Alpine.data('app', () => ({
     const snapshot = modelMeasurements?.read()
     this.measurementValues = { before: snapshot?.before.values ?? {}, after: snapshot?.after.values ?? {} }
     if (this.measurementsVisible) measurementGuides.update(snapshot)
+    this.stretchStats = viewer?.stretchMap ? { ...viewer.stretchMap.update() } : null
   },
 
   toggleMeasurements() {
@@ -919,6 +932,22 @@ Alpine.data('app', () => ({
 
   toggleDifferenceMap() {
     this.differenceMapOn = viewer.setDifferenceMap(!this.differenceMapOn)
+    if (this.differenceMapOn) this.stretchMapOn = false
+  },
+
+  toggleStretchMap() {
+    this.stretchMapOn = viewer.setStretchMap(!this.stretchMapOn)
+    if (this.stretchMapOn) this.differenceMapOn = false
+    this.stretchStats = viewer.stretchMap ? { ...viewer.stretchMap.update() } : null
+  },
+
+  toggleRelight() {
+    this.relightOn = !this.relightOn
+    setRelight(viewer?.headMesh, this.relightOn)
+  },
+
+  formatPercent(value) {
+    return '%' + Math.round((value ?? 0) * 100)
   },
 
   setCurtain(fraction) {

@@ -1,4 +1,5 @@
 import { Vector3 } from 'three'
+import { captureBaseNormals } from './skinRelight.js'
 
 const MM = 0.001
 const FLAME_VERTEX_COUNT = 5023
@@ -148,6 +149,11 @@ export class NoseDeformer {
     this.affectedIndices = [...new Set(this.tools.flatMap(tool => tool.indices))]
     this.result = new Float64Array(this.flameBase)
     this.values = {}
+    // Özgün yüzey yönleri, deformasyondan sonraki normallerle AYNI yöntemle (dikiş düzeltmeli) hesaplanır:
+    // değişmeyen yerde ışık uyarlaması tam 1 kalsın (skinRelight.js).
+    this.geometry.computeVertexNormals()
+    this.smoothSeamNormals()
+    captureBaseNormals(this.geometry)
   }
 
   findNoseTip() {
