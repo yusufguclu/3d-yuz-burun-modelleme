@@ -78,7 +78,7 @@ varying vec3 vRelightN0;`)
 }`)
   }
   material.customProgramCacheKey = () => 'relight-v2'
-  mesh.material = material
+  mesh.material = Array.isArray(mesh.material) ? [material, ...mesh.material.slice(1)] : material
   return uniforms
 }
 

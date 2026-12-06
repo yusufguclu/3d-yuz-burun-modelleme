@@ -6,6 +6,7 @@ bir sonraki aşama geri düşüşle devam eder. Tek engelleyici durum: ön foto�
 from __future__ import annotations
 
 import logging
+import os
 import shutil
 from pathlib import Path
 import time
@@ -255,6 +256,20 @@ def run(views: list[View], ctx: Context) -> dict:
                     ctx.debug["texture"] = "texture.bake_texture(views, geometry, ctx) henüz yok"
                 else:
                     tex = bake(views, geometry, ctx)
+                    if tex is not None and tex.rgb is not None and os.environ.get("BURUN_NOSTRIL", "1") != "0":
+                        try:  # burun delikleri: burun altı ten rengine dönmesin (C)
+                            from . import nostrils
+
+                            tex.rgb, geometry.metrics["nostrils"] = nostrils.apply(tex.rgb, geometry.vertices)
+                        except Exception as exc:
+                            ctx.debug["nostrils"] = f"{type(exc).__name__}: {exc}"
+                    if tex is not None and tex.rgb is not None and os.environ.get("BURUN_EAR_SMOOTH", "1") != "0":
+                        try:  # kulak: kayık fotoğraf ayrıntısı ikinci bir kulak gibi görünmesin (C)
+                            from . import ears
+
+                            tex.rgb, geometry.metrics["ears"] = ears.apply(tex.rgb)
+                        except Exception as exc:
+                            ctx.debug["ears"] = f"{type(exc).__name__}: {exc}"
 
         # 5) Dışa aktarma ----------------------------------------------------
         exported = None
