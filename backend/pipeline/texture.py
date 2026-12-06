@@ -469,8 +469,12 @@ def _sample_view_colors_and_weights(
     front_center_boost: float = 4.0,
     eyeball_mask: np.ndarray | None = None,
     ear_mask: np.ndarray | None = None,
+    hair_keep: np.ndarray | None = None,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Tek bir görünümü UV texel'lerine izdüşürür, görünürlük/maske/açı ağırlığını döner."""
+    """Tek bir görünümü UV texel'lerine izdüşürür, görünürlük/maske/açı ağırlığını döner.
+
+    `hair_keep` (N,) saç piksellerinin tutulma ağırlığıdır (`_hair_keep_weight`); verilmezse buzzcut kuralı.
+    """
     h, w = view.image_rgb.shape[:2]
     n_tex = len(pos)
     colors = np.zeros((n_tex, 3), dtype=np.float32)
@@ -524,22 +528,19 @@ def _sample_view_colors_and_weights(
         m_vis = _bilinear_sample(view.person_mask, u_vis, v_vis, cv2.BORDER_CONSTANT, 0.0)
         # Segmentasyon/yaka sınırındaki bulanık arka plan ve tişört taşmalarını temiz kes
         m_vis = np.clip((m_vis - 0.30) / 0.55, 0.0, 1.0)
-        pv_all = pos[vis_idx]
-        hairline_curve = 0.084 - 1.15 * (pv_all[:, 0] ** 2) - 0.16 * np.clip(0.010 - pv_all[:, 2], 0.0, 0.08)
         if view.hair_mask is not None:
             h_vis = _bilinear_sample(view.hair_mask, u_vis, v_vis, cv2.BORDER_CONSTANT, 0.0)
             h_clamped = np.clip(h_vis, 0.0, 1.0)
-            # Çekirdek içindeki kaş/sakal/faulü koru; üst saç/arka kafa ve kulak içine saç sızmasına yumuşak geçiş yap
-            fc_y = np.clip((hairline_curve - pv_all[:, 1]) / 0.022 + 0.5, 0.0, 1.0) * np.clip(
-                (pv_all[:, 1] - (-0.112)) / 0.018 + 0.5, 0.0, 1.0
-            )
-            fc_z = np.clip((pv_all[:, 2] - (-0.074)) / 0.024 + 0.5, 0.0, 1.0)
-            face_core_w = fc_y * fc_z
-            if ear_mask is not None:
-                face_core_w = face_core_w * (1.0 - np.clip((ear_mask[vis_idx] - 0.35) / 0.55, 0.0, 1.0))
+            # Saç pikseli tutulma ağırlığı: 1 → saç da örneklenir, 0 → saç atılır (yalnız ten kalır)
+            if hair_keep is not None:
+                keep_w = hair_keep[vis_idx]
+            else:
+                keep_w = _hair_keep_weight(
+                    pos[vis_idx], ear_mask[vis_idx] if ear_mask is not None else None, buzzcut_scalp=True
+                )
             m_keep = np.maximum(m_vis, np.clip(m_vis + h_vis, 0.0, 1.0))
             m_drop = m_vis * (1.0 - h_clamped)
-            m_vis = m_drop + face_core_w * (m_keep - m_drop)
+            m_vis = m_drop + keep_w * (m_keep - m_drop)
         w_vis *= m_vis
 
     # Alt boyun / yaka çizgisinde sürekli z-rampalı yumuşak sönümleme (basamak/zikzak ve ense kolyesi yok)
@@ -808,6 +809,67 @@ def _compute_smooth_scalp_weights(
     return np.clip(scalp_w, 0.0, 1.0).astype(np.float32)
 
 
+def _scalp_weights_torch(pos_t: object, ear_t: object | None = None) -> object:
+    """`_compute_smooth_scalp_weights`'in GPU karşılığı: aynı formül torch tensörlerinde (2048² UV: numpy ~100 ms, torch ~3 ms)."""
+    x = pos_t[:, 0]
+    y = pos_t[:, 1]
+    z = pos_t[:, 2]
+
+    hairline_y = 0.082 - 1.15 * (x ** 2) - 0.16 * _torch.clamp(0.010 - z, 0.0, 0.08)
+    top_t = _torch.clamp((y - hairline_y) / 0.032 + 0.5, 0.0, 1.0)
+
+    back_z_thresh = -0.058 + 0.18 * _torch.clamp(-0.032 - y, 0.0, 0.055)
+    back_t = _torch.clamp((back_z_thresh - z) / 0.026 + 0.5, 0.0, 1.0)
+    nape_line = -0.066 + 0.020 * _torch.clamp(1.0 - (_torch.abs(x) / 0.065), 0.0, 1.0)
+    nape_t = _torch.clamp((y - nape_line) / 0.030 + 0.5, 0.0, 1.0)
+    back_weight = back_t * nape_t
+
+    scalp_w = _torch.maximum(top_t, back_weight)
+
+    if ear_t is not None:
+        scalp_w = scalp_w * (1.0 - _torch.clamp(ear_t, 0.0, 1.0))
+    else:
+        ear_dx = (_torch.abs(x) - 0.078) / 0.024
+        ear_dy = (y - 0.004) / 0.042
+        z_rel = z - (-0.048)
+        ear_dz = z_rel / _torch.where(z_rel >= 0.0, 0.032, 0.024)
+        ear_dist2 = ear_dx ** 2 + ear_dy ** 2 + ear_dz ** 2
+        ear_el = _torch.clamp((ear_dist2 - 1.05) / 0.65, 0.0, 1.0)
+        scalp_w = scalp_w * _torch.where(ear_dist2 < 1.8, ear_el, 1.0)
+    return _torch.clamp(scalp_w, 0.0, 1.0)
+
+
+def _hair_keep_weight(
+    pos: np.ndarray,
+    ear_mask: np.ndarray | None,
+    buzzcut_scalp: bool,
+    scalp_w: np.ndarray | None = None,
+) -> np.ndarray:
+    """Saç maskesine düşen fotoğraf pikselinin dokuda ne kadar tutulacağı [0, 1] (1 = tut, 0 = at).
+
+    buzzcut kipinde yalnız yüz çekirdeği (kaş/sakal/faul) tutulur, saç sentetik kafa derisiyle boyanır;
+    kapalıyken kafa derisindeki gerçek saç da tutulur. İki kipte de kulak kepçesine saç sızmaz.
+    """
+    x = pos[:, 0]
+    y = pos[:, 1]
+    z = pos[:, 2]
+    # Çekirdek içindeki kaş/sakal/faulü koru; üst saç/arka kafa ve kulak içine saç sızmasına yumuşak geçiş yap
+    hairline_curve = 0.084 - 1.15 * (x ** 2) - 0.16 * np.clip(0.010 - z, 0.0, 0.08)
+    fc_y = np.clip((hairline_curve - y) / 0.022 + 0.5, 0.0, 1.0) * np.clip(
+        (y - (-0.112)) / 0.018 + 0.5, 0.0, 1.0
+    )
+    fc_z = np.clip((z - (-0.074)) / 0.024 + 0.5, 0.0, 1.0)
+    keep_w = fc_y * fc_z
+    if not buzzcut_scalp:
+        # Kafa derisindeki saç da tutulur (tepe, şakak, ense)
+        if scalp_w is None:
+            scalp_w = _compute_smooth_scalp_weights(pos, ear_mask)
+        keep_w = np.maximum(keep_w, scalp_w)
+    if ear_mask is not None:
+        keep_w = keep_w * (1.0 - np.clip((ear_mask - 0.35) / 0.55, 0.0, 1.0))
+    return keep_w.astype(np.float32)
+
+
 def _synthesize_scalp_texture(pos: np.ndarray, base_color: np.ndarray) -> np.ndarray:
     """3D kafa koordinatları üzerinden tepe kutbu çizgisiz, doğal gölgeli kısa saç (buzzcut) dokusu üretir."""
     x = pos[:, 0]
@@ -1062,8 +1124,12 @@ def _blend_multiview_cuda(
     use_multiband: bool,
     front_center_boost: float = 4.0,
     ear_mask: np.ndarray | None = None,
-) -> tuple[np.ndarray, np.ndarray]:
-    """CUDA GPU üzerinde çok açılı örnekleme, pozlama eşitleme ve 5 seviyeli Laplace harmanlaması."""
+    buzzcut_scalp: bool = True,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """CUDA GPU üzerinde çok açılı örnekleme, pozlama eşitleme ve 5 seviyeli Laplace harmanlaması.
+
+    Dönüş: (harmanlanmış doku, görülen maske, texel başına kafa derisi ağırlığı `scalp_w`).
+    """
     dev = _torch.device("cuda")
     with _torch.inference_mode():
         pos_t = _torch.from_numpy(pos).to(dev, non_blocking=True)
@@ -1078,10 +1144,15 @@ def _blend_multiview_cuda(
             (pos_t[:, 1] - (-0.112)) / 0.018 + 0.5, 0.0, 1.0
         )
         fc_z_t = _torch.clamp((pos_t[:, 2] - (-0.074)) / 0.024 + 0.5, 0.0, 1.0)
-        face_core_w_all = fc_y_t * fc_z_t
-        if ear_mask is not None:
-            ear_t = _torch.from_numpy(ear_mask).to(dev, non_blocking=True)
-            face_core_w_all = face_core_w_all * (1.0 - _torch.clamp((ear_t - 0.35) / 0.55, 0.0, 1.0))
+        # Saç pikseli tutulma ağırlığı (`_hair_keep_weight` ile aynı kural): buzzcut'ta yalnız yüz çekirdeği,
+        # kapalıyken kafa derisindeki saç da; iki kipte de kulak kepçesi hariç
+        hair_keep_all = fc_y_t * fc_z_t
+        ear_t = _torch.from_numpy(ear_mask).to(dev, non_blocking=True) if ear_mask is not None else None
+        scalp_w_t = _scalp_weights_torch(pos_t, ear_t)
+        if not buzzcut_scalp:
+            hair_keep_all = _torch.maximum(hair_keep_all, scalp_w_t)
+        if ear_t is not None:
+            hair_keep_all = hair_keep_all * (1.0 - _torch.clamp((ear_t - 0.35) / 0.55, 0.0, 1.0))
         neck_low_all = -0.120 + 0.036 * _torch.clamp((-0.005 - pos_t[:, 2]) / 0.050, 0.0, 1.0)
         neck_fade_all = _torch.clamp((pos_t[:, 1] - neck_low_all) / 0.022, 0.0, 1.0)
         prof_lat_all = _torch.maximum(
@@ -1185,10 +1256,10 @@ def _blend_multiview_cuda(
                 if hm_t is not None:
                     h_vis = _cuda_grid_sample_1d(hm_t, u_vis, v_vis, "zeros").squeeze(1)
                     h_clamped = _torch.clamp(h_vis, 0.0, 1.0)
-                    fc_w = face_core_w_all[vis_idx]
+                    keep_w = hair_keep_all[vis_idx]
                     m_keep = _torch.maximum(m_vis, _torch.clamp(m_vis + h_vis, 0.0, 1.0))
                     m_drop = m_vis * (1.0 - h_clamped)
-                    m_vis = m_drop + fc_w * (m_keep - m_drop)
+                    m_vis = m_drop + keep_w * (m_keep - m_drop)
                 w_vis = w_vis * m_vis
 
             if view.pitch_deg > 12.0:
@@ -1350,7 +1421,7 @@ def _blend_multiview_cuda(
             num_tex[valid_tex] = num_tex[valid_tex] / w_sum_tex[valid_tex, None]
             blended_t[py_t, px_t] = num_tex
 
-        return blended_t.cpu().numpy(), seen_mask_t.cpu().numpy()
+        return blended_t.cpu().numpy(), seen_mask_t.cpu().numpy(), scalp_w_t.cpu().numpy()
 
 
 def blend_multiview_texture(
@@ -1395,7 +1466,7 @@ def blend_multiview_texture(
     per_view_colors: list[np.ndarray] = []
     per_view_weights: list[np.ndarray] = []
     if _HAS_CUDA and _torch is not None:
-        blended, seen_mask = _blend_multiview_cuda(
+        blended, seen_mask, scalp_w = _blend_multiview_cuda(
             pos=pos,
             nrm=nrm,
             rc=rc,
@@ -1405,9 +1476,13 @@ def blend_multiview_texture(
             texture_size=texture_size,
             use_multiband=use_multiband,
             ear_mask=ear_mask,
+            buzzcut_scalp=buzzcut_scalp,
         )
         accel_mode = "cuda"
     else:
+        # Kafa derisi ağırlığı bir kez hesaplanır; saç pikseli tutulma ağırlığı tüm görünümlerde ortaktır
+        scalp_w = _compute_smooth_scalp_weights(pos, ear_mask=ear_mask)
+        hair_keep = _hair_keep_weight(pos, ear_mask, buzzcut_scalp, scalp_w=scalp_w)
         front_idx = _select_best_front_idx(filtered_views)
         for v_i, v in enumerate(filtered_views):
             v_pass = v if v_i == front_idx or not v.is_front else CameraView(
@@ -1417,7 +1492,7 @@ def blend_multiview_texture(
                 hair_mask=v.hair_mask, hair_color_rgb=v.hair_color_rgb,
             )
             c_v, w_v = _sample_view_colors_and_weights(
-                v_pass, pos, nrm, rc_scene, eyeball_mask=eyeball_mask, ear_mask=ear_mask
+                v_pass, pos, nrm, rc_scene, eyeball_mask=eyeball_mask, ear_mask=ear_mask, hair_keep=hair_keep
             )
             per_view_colors.append(c_v)
             per_view_weights.append(w_v)
