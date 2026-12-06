@@ -283,6 +283,7 @@ def fit_profile_camera(obs: ProfileObs, verts: np.ndarray, faces: np.ndarray, no
     yn1 = min(yn1, float(verts[nasion_vid, 1]) - 0.002)
     top = min(glabella_y + 0.006, float(verts[nasion_vid, 1]) + 0.014)   # kaş üstü/perçem bölgesi hariç
     best = None
+    fallback = None
     for yaw in yaws:
         for pitch in pitches:
             R = R_FRONT @ _rot_x(pitch) @ _rot_y(obs.direction * yaw)
@@ -316,7 +317,6 @@ def fit_profile_camera(obs: ProfileObs, verts: np.ndarray, faces: np.ndarray, no
                 s, r2, T = _umeyama2d(np.vstack([src[ok], anc_src]), np.vstack([img[j[ok]], anc_dst]),
                                       np.concatenate([np.ones(ok.sum()), [wa, wa]]))
             q = s * src @ r2.T + T
-            # iki yönlü hata: model→foto ve (aynı satır aralığında, burun bandı dışı) foto→model
             qn = s * src_all @ r2.T + T
             nb0, nb1 = (s * np.array([[0, ny0], [0, ny1]]) @ r2.T + T)[:, 1]
             img = allimg[(allimg[:, 1] >= qn[:, 1].min()) & (allimg[:, 1] <= qn[:, 1].max())
@@ -331,9 +331,132 @@ def fit_profile_camera(obs: ProfileObs, verts: np.ndarray, faces: np.ndarray, no
             score = rms * mmpp + 0.3 * (pitch / 10.0) ** 2
             if yaw_prior:
                 score += 0.5 * ((yaw - yaw_prior[0]) / yaw_prior[1]) ** 2
-            if best is None or score < best[0]:
-                best = (score, ProfileCamera(float(yaw), float(pitch), R, t, f, float(c[0]), float(c[1]), (s, r2, T), rms,
-                                             mmpp, s * mc @ r2.T + T))
+            # Sakal/saç yüzünden modelin dikey kayıp burun ucunun dudağa düşmesini engelle
+            fr_h = max(1.0, float(obs.face_rows[1] - obs.face_rows[0]))
+            tip_p = s * (p[tip_vid] @ r2.T) + T
+            drifted = abs(float(tip_p[1] - tip_i[1])) > 0.055 * fr_h
+            cand = ProfileCamera(float(yaw), float(pitch), R, t, f, float(c[0]), float(c[1]), (s, r2, T), rms,
+                                 mmpp, s * mc @ r2.T + T)
+            if not drifted and (best is None or score < best[0]):
+                best = (score, cand)
+            if fallback is None or score < fallback[0]:
+                fallback = (score, cand)
+    if best is None:
+        best = fallback
     if best is None:
         raise ValueError("profil kamerası bulunamadı")
     return best[1]
+
+
+def refine_nose_contour_rgb(
+    img_rgb: np.ndarray,
+    obs: ProfileObs,
+    cam: ProfileCamera,
+    verts: np.ndarray,
+    nasion_vid: int,
+    tip_vid: int,
+    subnasale_vid: int,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, int] | None:
+    """256x256 segmentasyon burun konturunu yüksek çözünürlüklü RGB kenarına hizalar ve burun altı normal ışınlarını çıkarır."""
+    if obs.mask is None or obs.mask.shape != img_rgb.shape[:2] or not cam.mm_per_px:
+        return None
+    p_nas, _, p_sub = cam.project(verts[[nasion_vid, tip_vid, subnasale_vid]])
+    y_start, y_end = float(p_nas[1]) + 2.5, float(p_sub[1]) + 5.0
+
+    contours, _ = cv2.findContours(obs.mask.astype(np.uint8), cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
+    if not contours:
+        return None
+    cnt = max(contours, key=len)[:, 0, :].astype(np.float64)
+    in_y = (cnt[:, 1] >= y_start - 4.0) & (cnt[:, 1] <= y_end + 4.0) & ((cnt[:, 0] - p_nas[0]) * obs.direction >= -10.0)
+    idx_ok = np.flatnonzero(in_y)
+    if len(idx_ok) < 16:
+        return None
+    splits = np.where((np.diff(idx_ok) > 5) | (np.linalg.norm(np.diff(cnt[idx_ok], axis=0), axis=1) > 8.0))[0] + 1
+    chunks = np.split(idx_ok, splits)
+    best_chunk = max(chunks, key=lambda ch: (len(ch) > 10, float((cnt[ch, 0] * obs.direction).max())))
+    poly = cnt[best_chunk]
+    if len(poly) < 12:
+        return None
+    if poly[0, 1] > poly[-1, 1]:
+        poly = poly[::-1]
+
+    dseg = np.linalg.norm(np.diff(poly, axis=0), axis=1)
+    s_cum = np.concatenate([[0.0], np.cumsum(dseg)])
+    if s_cum[-1] < 16.0:
+        return None
+    s_new = np.arange(0.0, s_cum[-1], 1.2)
+    q = np.column_stack([np.interp(s_new, s_cum, poly[:, 0]), np.interp(s_new, s_cum, poly[:, 1])])
+    tang = np.gradient(q, axis=0)
+    tang /= np.clip(np.linalg.norm(tang, axis=1, keepdims=True), 1e-6, None)
+    nrm = np.column_stack([tang[:, 1], -tang[:, 0]]) if obs.direction > 0 else np.column_stack([-tang[:, 1], tang[:, 0]])
+    itip = int(np.argmax(q[:, 0] * obs.direction))
+    if nrm[itip, 0] * obs.direction < 0:
+        nrm = -nrm
+
+    gray = cv2.GaussianBlur(cv2.cvtColor(img_rgb, cv2.COLOR_RGB2GRAY).astype(np.float32), (0, 0), 0.9)
+    gx = cv2.Scharr(gray, cv2.CV_32F, 1, 0) / 16.0
+    gy = cv2.Scharr(gray, cv2.CV_32F, 0, 1) / 16.0
+    gmag = np.hypot(gx, gy)
+    lab = cv2.cvtColor(img_rgb, cv2.COLOR_RGB2LAB).astype(np.float32)
+
+    search_px = int(max(4, round(3.5 / cam.mm_per_px)))
+    ts = np.arange(-search_px, search_px + 1, 0.5)
+    H, W = gray.shape
+    M = len(q)
+    ry0, ry1 = max(0, int(q[:, 1].min() - 10)), min(H, int(q[:, 1].max() + 10))
+    rx0, rx1 = max(0, int(q[:, 0].min() - 20)), min(W, int(q[:, 0].max() + 20))
+    if ry1 <= ry0 or rx1 <= rx0:
+        return None
+    g90 = max(12.0, float(np.percentile(gmag[ry0:ry1, rx0:rx1], 92)))
+    ns = np.zeros((M, len(ts)), dtype=np.float64)
+    for i in range(M):
+        pxs, pys = q[i, 0] + ts * nrm[i, 0], q[i, 1] + ts * nrm[i, 1]
+        ix = np.clip(np.round(pxs).astype(int), 1, W - 2)
+        iy = np.clip(np.round(pys).astype(int), 1, H - 2)
+        eg = gmag[iy, ix] / g90
+        align = np.abs(gx[iy, ix] * nrm[i, 0] + gy[iy, ix] * nrm[i, 1]) / np.clip(gmag[iy, ix], 1e-3, None)
+        pin_x = np.clip(np.round(pxs - 2.5 * nrm[i, 0]).astype(int), 0, W - 1)
+        pin_y = np.clip(np.round(pys - 2.5 * nrm[i, 1]).astype(int), 0, H - 1)
+        pout_x = np.clip(np.round(pxs + 2.5 * nrm[i, 0]).astype(int), 0, W - 1)
+        pout_y = np.clip(np.round(pys + 2.5 * nrm[i, 1]).astype(int), 0, H - 1)
+        ldiff = np.linalg.norm(lab[pin_y, pin_x] - lab[pout_y, pout_x], axis=-1) / 35.0
+        prior = 0.12 * (ts / max(search_px * 0.5, 2.0)) ** 2
+        ns[i] = (0.7 * np.minimum(eg, 2.0) * align + 0.5 * np.minimum(ldiff, 1.5)) - prior
+
+    dp = np.zeros_like(ns)
+    prev = np.zeros_like(ns, dtype=np.int32)
+    dp[0] = ns[0]
+    step_pen = 0.55 * ((ts[:, None] - ts[None, :]) ** 2)
+    for i in range(1, M):
+        cand = dp[i - 1][None, :] - step_pen
+        bj = np.argmax(cand, axis=1)
+        prev[i], dp[i] = bj, ns[i] + cand[np.arange(len(ts)), bj]
+    ip = np.zeros(M, dtype=np.int32)
+    ip[-1] = int(np.argmax(dp[-1]))
+    for i in range(M - 1, 0, -1):
+        ip[i - 1] = prev[i, ip[i]]
+    q_ref = q + ts[ip][:, None] * nrm
+
+    tang2 = np.gradient(q_ref, axis=0)
+    tang2 /= np.clip(np.linalg.norm(tang2, axis=1, keepdims=True), 1e-6, None)
+    nrm2 = np.column_stack([tang2[:, 1], -tang2[:, 0]]) if obs.direction > 0 else np.column_stack([-tang2[:, 1], tang2[:, 0]])
+    if nrm2[itip, 0] * obs.direction < 0:
+        nrm2 = -nrm2
+
+    border_rows = {int(round(y)): bool(b) for (_, y), b in zip(obs.contour, obs.border)}
+    itip_r = int(np.argmax(q_ref[:, 0] * obs.direction))
+    start_i = 0
+    while start_i < itip_r - 5 and (q_ref[start_i, 1] < y_start or border_rows.get(int(round(q_ref[start_i, 1])), False)):
+        start_i += 1
+    below = np.flatnonzero((np.arange(M) > itip_r) & (q_ref[:, 1] > q_ref[itip_r, 1] + 2.0))
+    end_i = (int(below[np.argmin(q_ref[below, 0] * obs.direction)]) - 1) if len(below) > 4 else M
+    if end_i - start_i < 12:
+        return None
+    q_clean = q_ref[start_i:end_i]
+    nrm_clean = nrm2[start_i:end_i]
+    itip_c = max(0, itip_r - start_i)
+    i0_u = max(0, itip_c - 6)
+    i1_u = max(i0_u + 4, len(q_clean) - 2)
+    if i1_u - i0_u < 4:
+        return None
+    return q_clean, q_clean[i0_u:i1_u], nrm_clean[i0_u:i1_u], itip_c
