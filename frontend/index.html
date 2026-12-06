@@ -149,6 +149,7 @@
                 <button type="button" :disabled="exporting || generating" @click="exportModel('edited'); $el.closest('details').open = false">Düzenlenmiş model (GLB)</button>
                 <button type="button" :disabled="exporting || generating" @click="exportModel('obj'); $el.closest('details').open = false">Düzenlenmiş model (OBJ, ZIP)</button>
                 <button type="button" :disabled="exporting || generating" @click="exportModel('changes'); $el.closest('details').open = false">Değişiklik listesi (JSON)</button>
+                <p class="note px-2 pb-1">Deri ışığı ve gerilme tonu yalnız ekranda gösterilir, dosyaya girmez.</p>
               </div>
             </details>
             <button type="button" class="btn" @click="newPhotos()" :disabled="generating || deleting">Yeni fotoğraflar</button>
