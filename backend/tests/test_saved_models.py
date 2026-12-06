@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import tempfile
 from pathlib import Path
 
@@ -149,7 +150,18 @@ def test_list_skips_broken_folders():
         (root / ID3).mkdir()
         (root / ID3 / "state.json").write_text("{bozuk", encoding="utf-8")
         (root / "rastgele").mkdir()
-        assert [e["id"] for e in store.list()] == [ID1]
+        log = logging.getLogger("burun.saved")
+        seen: list[str] = []
+        handler = logging.Handler()
+        handler.emit = lambda record: seen.append(record.getMessage())
+        log.addHandler(handler)
+        log.propagate = False  # uyarı test çıktısına karışmasın
+        try:
+            assert [e["id"] for e in store.list()] == [ID1]
+        finally:
+            log.removeHandler(handler)
+            log.propagate = True
+        assert any(ID2 in m for m in seen) and any(ID3 in m for m in seen)
 
 
 def test_list_order_newest_first():
