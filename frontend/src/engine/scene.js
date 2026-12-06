@@ -13,6 +13,32 @@ import { StretchMap } from './stretchMap.js'
 import { createPhotoCamera } from './photoCamera.js'
 import { PenTrace } from './penTrace.js'
 
+function modelResources(models) {
+  const resources = new Set()
+  for (const model of models) {
+    model?.traverse(object => {
+      if (object.geometry) resources.add(object.geometry)
+      if (object.skeleton) resources.add(object.skeleton)
+      const materials = Array.isArray(object.material) ? object.material : [object.material]
+      for (const material of materials) {
+        if (!material) continue
+        resources.add(material)
+        for (const value of Object.values(material)) {
+          if (value?.isTexture) resources.add(value)
+        }
+      }
+    })
+  }
+  return resources
+}
+
+function disposeModels(removed, retained) {
+  const retainedResources = modelResources(retained)
+  for (const resource of modelResources(removed)) {
+    if (!retainedResources.has(resource)) resource.dispose()
+  }
+}
+
 const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)')
 
 // Standart görünümler: yatay açı (azimut, derece) ve dikey açı (yükseklik, derece).
@@ -175,7 +201,7 @@ export class Viewer {
     model.visible = true
     scene.add(model)
     const wireframe = new THREE.MeshBasicMaterial({ color: 0x0f172a, wireframe: true })
-    this.photoComparison = { stage, scene, camera, wireframe }
+    this.photoComparison = { stage, scene, camera, model, wireframe }
     stage.appendChild(this.renderer.domElement)
     this._resize()
   }
@@ -196,7 +222,10 @@ export class Viewer {
 
   clearPhotoComparison() {
     if (!this.photoComparison) return
-    this.photoComparison.wireframe.dispose()
+    const { model, wireframe } = this.photoComparison
+    model.removeFromParent()
+    disposeModels([model], [this.model, this.beforeModel])
+    wireframe.dispose()
     this.photoComparison = null
     this.container.appendChild(this.renderer.domElement)
     this._resize()
@@ -353,16 +382,28 @@ export class Viewer {
     return this.info()
   }
 
-  _setModel(obj) {
+  clearModel() {
+    this._removeModel()
+    this.onChange()
+  }
+
+  _removeModel(nextModel = null) {
     this.clearPhotoComparison()
     this.setDifferenceMap(false)
     this.setStretchMap(false)
     this.penTrace.detach()
-    if (this.model) this.scene.remove(this.model)
-    if (this.beforeModel) {
-      this.scene.remove(this.beforeModel)
-      this.beforeModel.traverse(o => { if (o.isMesh) o.geometry.dispose() })
-    }
+    this.model?.removeFromParent()
+    this.beforeModel?.removeFromParent()
+    disposeModels([this.model, this.beforeModel], [nextModel])
+    this.model = null
+    this.beforeModel = null
+    this.headMesh = null
+    this.beforeHeadMesh = null
+    this.noseDeformer = null
+  }
+
+  _setModel(obj) {
+    this._removeModel(obj)
     this.model = obj
     this.scene.add(obj)
 
