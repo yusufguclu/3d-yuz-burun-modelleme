@@ -401,17 +401,17 @@ def _front_view_index(cameras: list[dict]) -> int | None:
     return best
 
 
-def _bake_front_eyelids(verts: np.ndarray, flame: Flame, res: FitResult, s: float) -> tuple[np.ndarray, dict]:
+def _bake_front_eyelids(verts: np.ndarray, flame: Flame, psi, s: float, view_name: str | None = None
+                        ) -> tuple[np.ndarray, dict]:
     """Ön fotoğraftaki göz kapağı açıklığını (o görünümün ifade katsayıları) yalnızca göz çevresine uygular.
 
     Kimlik şekli ifadesiz üretiliyor; doku ise ön fotoğraftan izdüşürülüyor. Kişi fotoğrafta gözünü
     nötr FLAME'den daha az/çok açtıysa kapak pikselleri küreye, iris/göz akı pikselleri kapağa düşüyordu.
     """
-    i = _front_view_index(res.cameras)
-    if i is None:
+    if psi is None:
         return verts, {"uygulandi": False, "neden": "ön görünüm yok"}
     template = flame.v_template.cpu().numpy().astype(np.float64)
-    psi = np.asarray(res.psi[i], np.float64)
+    psi = np.asarray(psi, np.float64)
     E = flame.exprdirs[..., :len(psi)].cpu().numpy().astype(np.float64)
     w = _lid_weights(template, getattr(flame, "nose_vertices", None), getattr(flame, "nose_weights", None))
     d = np.einsum("vck,k->vc", E, psi) * float(s) * w[:, None]
@@ -439,7 +439,7 @@ def _bake_front_eyelids(verts: np.ndarray, flame: Flame, res: FitResult, s: floa
     moved = np.linalg.norm(out - base, axis=1)
     core = w > 0.5
     return out.astype(np.float32), {
-        "uygulandi": True, "gorunum": res.cameras[i].get("view_id"),
+        "uygulandi": True, "gorunum": view_name,
         "psi_norm": round(float(np.linalg.norm(psi)), 3),
         "kayma_mm_max": round(float(moved.max() * 1000), 2),
         "kayma_mm_ort": round(float(moved[core].mean() * 1000), 2) if core.any() else 0.0,
@@ -523,7 +523,7 @@ def _opening_profile(mask: np.ndarray):
 
 
 def _carve_eye_openings(verts: np.ndarray, template: np.ndarray, faces: np.ndarray, nose_vertices, cam: dict,
-                        pts_px: np.ndarray) -> tuple[np.ndarray, dict]:
+                        polys: list) -> tuple[np.ndarray, dict]:
     """Ön kamerada görünen göz açıklığını fotoğraftaki kapak konturuna oturtur.
 
     FLAME'de göz deliği yok: açıklık, kürenin deriden göründüğü yer. Ön kamerada şu anki açıklığın
@@ -554,8 +554,7 @@ def _carve_eye_openings(verts: np.ndarray, template: np.ndarray, faces: np.ndarr
     if nose_vertices is not None and len(nose_vertices):
         fixed[np.asarray(nose_vertices)] = True
     skin_faces = faces[~is_eb[faces].any(1)]
-    pts = np.asarray(pts_px, np.float64)
-    polys = [pts[ids] for ids in MP_EYE_POLYS]
+    polys = [np.asarray(P, np.float64) for P in polys]
     cap = EYE_CARVE_MAX_MM * 1e-3
     rep = {}
     for side, (eb, *_) in zip(("sol", "sag"), sets):
@@ -734,38 +733,103 @@ def fit_from_views(views, safe_mode: bool = False, device: str = "cpu") -> dict:
     from . import scale
 
     verts, cams, scale_info = scale.apply(res.vertices, res.cameras, scale.measure(fv, res.cameras, res.vertices))
-    eye_rep = None
-    if os.environ.get("BURUN_EYE_SEAT", "v2") == "v1":
-        verts = _seat_eyeballs(np.asarray(verts, dtype=np.float32))
-    else:
-        verts, eye_rep = _seat_eyeballs_v2(np.asarray(verts, dtype=np.float32), flame.v_template.cpu().numpy())
-    lid_rep = None
-    if os.environ.get("BURUN_EYE_LID", "1") != "0":
-        s_app = float(scale_info.get("scale", 1.0)) if scale_info.get("applied") else 1.0
-        try:
-            verts, lid_rep = _bake_front_eyelids(np.asarray(verts, dtype=np.float32), flame, res, s_app)
-        except Exception as exc:  # göz kapağı aktarımı başarısızsa ifadesiz şekille devam
-            lid_rep = {"uygulandi": False, "neden": f"{type(exc).__name__}: {exc}"}
-    carve_rep = None
-    if os.environ.get("BURUN_EYE_CARVE", "1") != "0":
-        try:
-            fi = _front_view_index(res.cameras)
-            pts = {x.name: x.pts_px for x in fv}.get(res.cameras[fi]["view_id"]) if fi is not None else None
-            if pts is not None:
-                verts, carve_rep = _carve_eye_openings(np.asarray(verts, dtype=np.float32), flame.v_template.cpu().numpy(),
-                                                       flame.faces_np, getattr(flame, "nose_vertices", None), cams[fi], pts)
-        except Exception as exc:  # oyma başarısızsa önceki şekille devam
-            carve_rep = {"hata": f"{type(exc).__name__}: {exc}"}
+    # Burun aşaması main'dekiyle birebir aynı başı görsün: v1 oturtma burada, göz düzeltmeleri burundan
+    # SONRA (finish_eyes) uygulanır. Gerekli bağlam JSON'a uygun listeler olarak metrics'te taşınır.
+    pre = np.asarray(verts, dtype=np.float32)
+    verts = _seat_eyeballs(pre)
+    eye_ctx = None
+    try:
+        sets = _eye_sets(flame.v_template.cpu().numpy().astype(np.float64))
+        fi = _front_view_index(res.cameras)
+        pts = {x.name: x.pts_px for x in fv}.get(res.cameras[fi]["view_id"]) if fi is not None else None
+        cam = cams[fi] if fi is not None else None
+        eye_ctx = {
+            "v1_kayma": [(verts[eb].astype(np.float64).mean(0) - pre[eb].astype(np.float64).mean(0)).tolist()
+                         for eb, *_ in sets],
+            "gorunum": res.cameras[fi]["view_id"] if fi is not None else None,
+            "psi": np.asarray(res.psi[fi], np.float64).tolist() if fi is not None else None,
+            "olcek": float(scale_info.get("scale", 1.0)) if scale_info.get("applied") else 1.0,
+            "kamera": {k: cam[k] for k in ("R", "t", "f", "cx", "cy")} if cam is not None else None,
+            "konturlar": [np.asarray(pts, np.float64)[ids].tolist() for ids in MP_EYE_POLYS] if pts is not None else None,
+        }
+    except Exception as exc:
+        eye_ctx = {"hata": f"{type(exc).__name__}: {exc}"}
     anchors = {k: verts[i].round(6).tolist() for k, i in _anchor_vertices().items()}
     return {
         "vertices": verts, "faces": flame.faces_np, "anchors": anchors, "cameras": cams,
         "metrics": {"fit": {"f35": round(res.f35, 2), "beta_norm": round(float(np.linalg.norm(res.beta)), 3),
                             "per_view": res.per_view, "timings_ms": res.timings_ms,
                             "skipped_views": [{"view": n, "reason": r} for n, r in res.skipped],
-                            "eye_seat": eye_rep, "eye_lid": lid_rep, "eye_carve": carve_rep},
+                            "_goz": eye_ctx},
                     "scale": scale_info},
         "source": "fit",
     }
+
+
+def finish_eyes(geometry):
+    """Göz düzeltmeleri — burun ince ayarından SONRA, dokudan ÖNCE (runner).
+
+    Burun aşaması main'deki başın aynısını gördüğü için burun sonucu bu düzeltmelerden etkilenmez.
+    Burun maskesi ve çapa köşeleri sonunda bit bit önceki haline geri yazılır (dolaylı etki de yok).
+    Sıra: v1 geri alınır -> küre oturtma v2 -> ön fotoğrafın kapak açıklığı -> kapak konturuna oturtma.
+    """
+    fit_m = (geometry.metrics or {}).get("fit")
+    if not isinstance(fit_m, dict):
+        return geometry
+    ctx = fit_m.pop("_goz", None)
+    if not ctx or geometry.vertices is None or geometry.source != "fit":
+        return geometry
+    if "hata" in ctx:
+        fit_m["eye_fix"] = {"uygulandi": False, "neden": ctx["hata"]}
+        return geometry
+    if os.environ.get("BURUN_EYE_SEAT", "v2") == "v1":
+        fit_m["eye_fix"] = {"uygulandi": False, "neden": "BURUN_EYE_SEAT=v1 (eski davranış)"}
+        return geometry
+    from .flame import get_flame
+
+    flame = get_flame()
+    template = flame.v_template.cpu().numpy().astype(np.float64)
+    before = np.asarray(geometry.vertices, np.float32).copy()
+    verts = before.copy()
+    try:
+        for (eb, *_), sh in zip(_eye_sets(template), ctx.get("v1_kayma") or []):
+            verts[eb] -= np.asarray(sh, np.float32)
+        verts, fit_m["eye_seat"] = _seat_eyeballs_v2(verts, template)
+        if os.environ.get("BURUN_EYE_LID", "1") != "0":
+            try:
+                verts, fit_m["eye_lid"] = _bake_front_eyelids(verts, flame, ctx.get("psi"), float(ctx.get("olcek", 1.0)),
+                                                              ctx.get("gorunum"))
+            except Exception as exc:
+                fit_m["eye_lid"] = {"uygulandi": False, "neden": f"{type(exc).__name__}: {exc}"}
+        if os.environ.get("BURUN_EYE_CARVE", "1") != "0" and ctx.get("kamera") and ctx.get("konturlar"):
+            try:
+                verts, fit_m["eye_carve"] = _carve_eye_openings(verts, template, flame.faces_np,
+                                                                getattr(flame, "nose_vertices", None), ctx["kamera"],
+                                                                ctx["konturlar"])
+            except Exception as exc:
+                fit_m["eye_carve"] = {"hata": f"{type(exc).__name__}: {exc}"}
+    except Exception as exc:
+        fit_m["eye_fix"] = {"uygulandi": False, "neden": f"{type(exc).__name__}: {exc}"}
+        return geometry
+    # Güvence: burun maskesi ve tüm çapa köşeleri (nasion, glabella, uç...) bit bit eski hali
+    protect = [np.asarray(getattr(flame, "nose_vertices", []), np.int64),
+               np.asarray(list(_anchor_vertices().values()), np.int64)]
+    protect = np.unique(np.concatenate([p for p in protect if len(p)])) if any(len(p) for p in protect) else np.zeros(0, np.int64)
+    verts = np.asarray(verts, np.float32)
+    if len(protect):
+        verts[protect] = before[protect]
+    moved = np.linalg.norm(verts - before, axis=1)
+    fit_m["eye_fix"] = {"uygulandi": True, "max_mm": round(float(moved.max() * 1000), 2),
+                        "korunan_burun_kose": int(len(protect))}
+    geometry.vertices = verts
+    try:  # dokusuz kişiye özgü kafa da güncel gözle
+        if geometry.glb_path:
+            from .mesh_glb import write_flame_glb
+
+            write_flame_glb(geometry.glb_path, geometry.vertices, geometry.faces)
+    except Exception as exc:
+        fit_m["eye_fix"]["glb"] = f"{type(exc).__name__}: {exc}"
+    return geometry
 
 
 def warmup(device: str = "cpu") -> float:
