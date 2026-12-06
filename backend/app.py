@@ -24,7 +24,7 @@ import uuid
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import FastAPI, File, Form, Request, UploadFile
+from fastapi import Body, FastAPI, File, Form, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
@@ -32,6 +32,7 @@ from fastapi.staticfiles import StaticFiles
 from pipeline import config, io, landmarks, qc, runner
 from pipeline import pose
 from pipeline.context import Context, View
+from saved_models import SavedModelError, SavedModels
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 log = logging.getLogger("burun.app")
@@ -42,8 +43,10 @@ mimetypes.add_type("model/gltf+json", ".gltf")
 MAX_UPLOAD_BYTES =int(os.environ.get("BURUN_MAX_UPLOAD_MB", "600")) * 1024 * 1024
 _work_lock = threading.Lock()  # reconstruct ve purge aynı anda çalışmasın
 
-for d in (config.OUTPUT_ROOT, config.UPLOAD_ROOT):
+for d in (config.OUTPUT_ROOT, config.UPLOAD_ROOT, config.SAVED_ROOT):
     d.mkdir(parents=True, exist_ok=True)
+
+saved = SavedModels(config.SAVED_ROOT)  # kendi kısa kilidi var; _work_lock'u beklemez
 
 
 # --- Hata biçimi -------------------------------------------------------------
@@ -93,13 +96,18 @@ def _client_shape(d: dict) -> dict:
 
 # --- Temizlik ----------------------------------------------------------------
 
-def purge_all() -> dict:
-    """outputs/ ve workspace/uploads/ altındaki HER ŞEYİ siler (klasörlerin kendisi kalır)."""
+def purge_all(include_saved: bool = False) -> dict:
+    """outputs/ ve workspace/uploads/ altındaki HER ŞEYİ siler (klasörlerin kendisi kalır).
+
+    include_saved: yüklü modelleri (workspace/saved/) de siler. Açılış temizliği bunu yapmaz,
+    "Verileri sil" (/api/purge) yapar.
+    """
     deleted, failed = 0, []
-    for root in (config.OUTPUT_ROOT, config.UPLOAD_ROOT):
+    roots = (config.OUTPUT_ROOT, config.UPLOAD_ROOT) + ((config.SAVED_ROOT,) if include_saved else ())
+    for root in roots:
         root = root.resolve()
-        # Güvenlik: yalnız beklenen iki klasör, repo içinde
-        if config.REPO_ROOT.resolve() not in root.parents or root.name not in ("outputs", "uploads"):
+        # Güvenlik: yalnız beklenen klasörler, repo içinde
+        if config.REPO_ROOT.resolve() not in root.parents or root.name not in ("outputs", "uploads", "saved"):
             failed.append(str(root))
             continue
         if not root.exists():
@@ -165,7 +173,7 @@ app.add_middleware(
         r"^https?://(localhost|127\.0\.0\.1|\[::1\]|10(\.\d{1,3}){3}|192\.168(\.\d{1,3}){2}"
         r"|172\.(1[6-9]|2\d|3[01])(\.\d{1,3}){2})(:\d+)?$"
     ),
-    allow_methods=["GET", "POST", "OPTIONS"],
+    allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
     allow_headers=["*"],
 )
 
@@ -173,7 +181,7 @@ app.add_middleware(
 @app.middleware("http")
 async def no_cache_outputs(request: Request, call_next):
     response = await call_next(request)
-    if request.url.path.startswith(("/outputs/", "/api/")):
+    if request.url.path.startswith(("/outputs/", "/saved/", "/api/")):
         response.headers["Cache-Control"] = "no-store"  # yüz verisi tarayıcı önbelleğinde kalmasın
     return response
 
@@ -366,8 +374,10 @@ def reconstruct(
             result["stage_times"] = {k: round(v / 1000.0, 3) for k, v in sec.items()}
             for v in result["views"]:
                 _client_shape(v)
-            log.info("model %s: %s, %.0f ms, %d uyarı", model_id[:8], result["geometry_source"],
-                     result["total_ms"], len(result["warnings"]))
+            # Yüklü modeller: kopya hatası modeli bozmaz, yalnız saved=False döner
+            result["saved"] = saved.save_from_output(model_id, ctx.out_dir, config.APP_VERSION)
+            log.info("model %s: %s, %.0f ms, %d uyarı, kayıt %s", model_id[:8], result["geometry_source"],
+                     result["total_ms"], len(result["warnings"]), "var" if result["saved"] else "yok")
             return _client_shape(result)
         except ApiError:
             shutil.rmtree(ctx.out_dir, ignore_errors=True)
@@ -379,12 +389,49 @@ def reconstruct(
 @app.post("/api/purge")
 def purge():
     with _work_lock:
-        res = purge_all()
+        res = purge_all(include_saved=True)
     return {"ok": not res["failed"], **res}
+
+
+# --- Yüklü modeller ----------------------------------------------------------
+# Bu uçlar _work_lock'u kullanmaz: model oluşturulurken otomatik kayıt beklememeli.
+
+THUMB_READ_LIMIT = 300 * 1024 + 1  # sınırın bir bayt fazlası okunur; büyükse depo reddeder
+
+
+def _saved_call(fn, *args):
+    try:
+        return fn(*args)
+    except SavedModelError as exc:
+        raise ApiError(exc.status, exc.code, exc.message)
+
+
+@app.get("/api/models")
+def list_models():
+    return {"models": saved.list()}
+
+
+@app.put("/api/models/{model_id}")
+def update_model(model_id: str, payload: dict = Body(...)):
+    return _saved_call(saved.update, model_id, payload)
+
+
+@app.put("/api/models/{model_id}/thumb")
+def upload_thumb(model_id: str, file: UploadFile = File(...)):
+    _saved_call(saved.set_thumb, model_id, file.file.read(THUMB_READ_LIMIT))
+    return {"ok": True}
+
+
+@app.delete("/api/models/{model_id}")
+def delete_model(model_id: str):
+    _saved_call(saved.delete, model_id)
+    return {"ok": True}
 
 
 # Üretilen modeller: /outputs/{id}/model.glb. StaticFiles klasör listelemez (html=False).
 app.mount("/outputs", StaticFiles(directory=config.OUTPUT_ROOT), name="outputs")
+# Yüklü modeller: /saved/{id}/model.glb, model.json, thumb.jpg
+app.mount("/saved", StaticFiles(directory=config.SAVED_ROOT), name="saved")
 
 # Ön yüz derlemesi (C): frontend/dist varsa aynı adresten. En sonda olmalı (/ her şeyi yakalar).
 if config.FRONTEND_DIST.is_dir():

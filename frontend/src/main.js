@@ -13,8 +13,10 @@ import { MEASUREMENTS, ModelMeasurements } from './engine/measurements.js'
 import { MeasurementGuides } from './engine/measurementGuides.js'
 import { formatMeasurement, hasDisplayedDifference } from './measurementFormat.js'
 import { renderMeasurementLabels } from './measurementLabels.js'
-import { check, reconstruct, purge, outputPath } from './api.js'
+import { check, reconstruct, purge, outputPath, listModels, updateModel, uploadThumb, deleteModel } from './api.js'
 import { MOCK_API } from './config.js'
+import { changeLabel, clearScenarioStorage, createSerialQueue, formatSavedDate, savedResult } from './library.js'
+import { renderThumbnail } from './thumbnail.js'
 
 let viewer
 let picker
@@ -92,6 +94,9 @@ const STAGE_LABELS = [
 // Modeli oluştururken sunucuya giden dosyalar, sırasıyla (kameraların view_index'i bu sıraya bakar).
 // { file, preview }: preview, tarayıcının açamadığı (HEIC) fotoğraf için arka ucun JPEG kopyasıdır.
 let sentFiles = []
+// Burun ayarlarının otomatik kaydı sırayla gider: en son ayar en son yazılır.
+const saveQueue = createSerialQueue()
+const SAVE_FAILED = 'Ayarlar kaydedilemedi.'
 // Kronometre: "3D modeli oluştur"a basınca başlar, model ekranda ilk kez çizilince durur.
 let buildTimer = null
 let buildStart = 0
@@ -228,12 +233,22 @@ Alpine.data('app', () => ({
   modelId: null,
   geometrySource: null,
   exportModelId: '',
+  paftaModelId: null,
   modelCreatedAt: null,
   exporting: false,
   exportError: '',
   deleting: false,
   deleteNotice: '',
   deleteError: '',
+  // Yüklü modeller
+  savedModels: [],
+  libraryError: '',
+  previousScreen: 'upload',
+  renamingId: null,
+  renameText: '',
+  openingId: null,
+  savedModelId: null, // açık model kayıtlıysa onun kimliği (otomatik kayıt buna yazar)
+  savedName: '',
   views: VIEWS_UI,
   viewList: VIEW_LIST,
   layouts,
@@ -351,11 +366,14 @@ Alpine.data('app', () => ({
       .map(tool => ({ id: tool.id, name: tool.name, text: this.formatNoseValue(tool) }))
   },
   get modelLabel() {
+    if (this.savedName) return this.savedName
     if (this.modelCreatedAt !== null) {
       return 'Model · ' + new Intl.DateTimeFormat('tr-TR', {
         hour: '2-digit', minute: '2-digit', timeZone: 'Europe/Istanbul',
       }).format(this.modelCreatedAt)
     }
+    if (this.paftaModelId) return 'Model: ' + this.paftaModelId
+    if (this.info.name && this.info.name !== 'model' && this.info.name !== 'flame_base' && this.info.name !== 'placeholder') return this.info.name
     return this.info.name === 'placeholder' ? 'Geçici kafa' : 'FLAME şablonu'
   },
   get nextScenarioLetter() { return 'ABC'[this.scenarios.length] ?? '' },
@@ -395,6 +413,7 @@ Alpine.data('app', () => ({
 
   init() {
     this.loadNoseConfig()
+    this.refreshSavedModels()
     mobileViewport.addEventListener('change', event => {
       this.mobileViewport = event.matches
       if (this.layoutChosen) return
@@ -570,37 +589,7 @@ Alpine.data('app', () => ({
       const receivedAt = Date.now()
       buildAbort = null
       sentFiles = template ? [] : entries.map(entry => ({ file: entry.file, preview: entry.preview ?? null }))
-      this.progressLabel = 'Model ve ölçümler yükleniyor'
-      modelVertexMap = null
-      const metadataUrl = result && !MOCK_API
-        ? result.model_json_url ?? `/outputs/${encodeURIComponent(result.model_id)}/model.json`
-        : null
-      const metadata = metadataUrl ? await loadOptionalJson(outputPath(metadataUrl)) : null
-      modelAnchors = metadata?.anchors ?? result?.anchors ?? null
-      const mapUrl = metadata?.vertex_map_url ?? result?.vertex_map_url
-      if (mapUrl) {
-        modelVertexMap = await loadOptionalJson(outputPath(mapUrl))
-        if (!isVertexMap(modelVertexMap)) throw new Error('Modelin vertex eşlemesi yüklenemedi. Lütfen tekrar deneyin.')
-      }
-      try {
-        const modelUrl = result && !MOCK_API ? outputPath(result.model_url) : result?.model_url ?? '/flame_base.glb'
-        await viewer.loadGLB(modelUrl)
-        if (!viewer.headMesh) throw new Error('Model mesh’i bulunamadı.')
-        this.status = template ? 'FLAME şablonu yüklendi' : 'Model yüklendi'
-      } catch (error) {
-        if (!template && !MOCK_API) throw new Error('3D model açılamadı. Lütfen tekrar deneyin.', { cause: error })
-        viewer.loadPlaceholder()
-        this.status = 'Geçici kafa gösteriliyor'
-      }
-      if (modelVertexMap && modelVertexMap.length !== viewer.headMesh.geometry.getAttribute('position').count) {
-        throw new Error('Model ve vertex eşlemesi uyuşmuyor. Lütfen tekrar deneyin.')
-      }
-      this.photoSlot = ''
-      this.photoCameras = normalizeCameras(metadata?.cameras ?? result?.cameras)
-      this.progressLabel = 'Model ekrana çiziliyor'
-      this.screen = 'editor'
-      await this.$nextTick()
-      await viewer.renderNextFrame()
+      await this.loadModelResult(result, { template, receivedAt })
       if (template) {
         this.buildSeconds = null
         this.stageTimes = null
@@ -608,18 +597,10 @@ Alpine.data('app', () => ({
         this.buildSeconds = this.stopBuildTimer()
         this.stageTimes = result?.stage_times && typeof result.stage_times === 'object' ? result.stage_times : null
       }
-      this.modelWarnings = warningsList(result?.warnings)
-      if (result?.model_json_url && !metadata) this.modelWarnings.push('Model ölçümleri okunamadı. Varsayılan çapalar kullanılabilir.')
-      this.modelId = result?.model_id ?? null
-      this.geometrySource = result?.geometry_source ?? metadata?.geometry_source ?? null
-      this.reconstruction = summarizeReconstruction({ ...metadata, ...result, metrics: { ...metadata?.metrics, ...result?.metrics } })
-      if (this.geometrySource && this.geometrySource !== 'fit') {
-        this.modelWarnings.push('Bu modelin şekli ortalama şablondan geliyor; kişiye özel yüz oturtma çalışmadı. Doku kişiye ait, burun şekli değil.')
-      }
-      this.exportModelId = result?.model_id ?? viewer.model.name ?? 'model'
-      const createdAt = [result?.created_at, metadata?.created_at].map(value => Date.parse(value)).find(Number.isFinite)
-      this.modelCreatedAt = template ? null : createdAt ?? receivedAt
-      this.loadScenarios()
+      // Yüklü modeller: sunucu kopyaladıysa ayarlar bu kayda yazılır; küçük resim de şimdi çizilir.
+      this.savedModelId = !MOCK_API && result?.saved ? result.model_id : null
+      this.savedName = ''
+      if (this.savedModelId) this.captureThumbnail(this.savedModelId)
     } catch (error) {
       this.stopBuildTimer()
       this.screen = 'upload'
@@ -632,6 +613,57 @@ Alpine.data('app', () => ({
       this.generating = false
       this.cancelling = false
     }
+  },
+
+  // Yeni taramanın ya da kayıtlı modelin sonucunu yükler, editörü açar ve ilk kareyi çizer.
+  // result null ise FLAME şablonu (Şablonla dene). Kronometre çağıranda kalır.
+  async loadModelResult(result, { template = false, receivedAt = null } = {}) {
+    this.progressLabel = 'Model ve ölçümler yükleniyor'
+    modelVertexMap = null
+    const metadataUrl = result && !MOCK_API
+      ? result.model_json_url ?? `/outputs/${encodeURIComponent(result.model_id)}/model.json`
+      : null
+    const metadata = metadataUrl ? await loadOptionalJson(outputPath(metadataUrl)) : null
+    modelAnchors = metadata?.anchors ?? result?.anchors ?? null
+    const mapUrl = metadata?.vertex_map_url ?? result?.vertex_map_url
+    if (mapUrl) {
+      modelVertexMap = await loadOptionalJson(outputPath(mapUrl))
+      if (!isVertexMap(modelVertexMap)) throw new Error('Modelin vertex eşlemesi yüklenemedi. Lütfen tekrar deneyin.')
+    }
+    try {
+      const modelUrl = result && !MOCK_API ? outputPath(result.model_url) : result?.model_url ?? '/flame_base.glb'
+      await viewer.loadGLB(modelUrl)
+      if (!viewer.headMesh) throw new Error('Model mesh’i bulunamadı.')
+      this.status = template ? 'FLAME şablonu yüklendi' : 'Model yüklendi'
+    } catch (error) {
+      if (!template && !MOCK_API) throw new Error('3D model açılamadı. Lütfen tekrar deneyin.', { cause: error })
+      viewer.loadPlaceholder()
+      this.status = 'Geçici kafa gösteriliyor'
+    }
+    if (modelVertexMap && modelVertexMap.length !== viewer.headMesh.geometry.getAttribute('position').count) {
+      throw new Error('Model ve vertex eşlemesi uyuşmuyor. Lütfen tekrar deneyin.')
+    }
+    this.photoSlot = ''
+    this.photoCameras = normalizeCameras(metadata?.cameras ?? result?.cameras)
+    this.progressLabel = 'Model ekrana çiziliyor'
+    this.screen = 'editor'
+    await this.$nextTick()
+    await viewer.renderNextFrame()
+    this.modelWarnings = warningsList(result?.warnings)
+    if (result?.model_json_url && !metadata) this.modelWarnings.push('Model ölçümleri okunamadı. Varsayılan çapalar kullanılabilir.')
+    this.modelId = result?.model_id ?? null
+    this.geometrySource = result?.geometry_source ?? metadata?.geometry_source ?? null
+    // Kayıtlı modelin sonucu yalnız adresleri taşır; ayrıntı model.json'da
+    this.reconstruction = summarizeReconstruction(result?.views ? result : (metadata ?? result))
+    if (this.geometrySource && this.geometrySource !== 'fit') {
+      this.modelWarnings.push('Bu modelin şekli ortalama şablondan geliyor; kişiye özel yüz oturtma çalışmadı. Doku kişiye ait, burun şekli değil.')
+    }
+    this.exportModelId = result?.model_id ?? viewer.model.name ?? 'model'
+    this.paftaModelId = MOCK_API || template ? null : this.modelId
+    const createdAt = [result?.created_at, metadata?.created_at].map(value => Date.parse(value)).find(Number.isFinite)
+    this.modelCreatedAt = template ? null : createdAt ?? receivedAt ?? Date.now()
+    this.loadScenarios()
+    return metadata
   },
 
   newPhotos() {
@@ -658,6 +690,9 @@ Alpine.data('app', () => ({
     this.reconstruction = null
     this.exportModelId = ''
     this.modelCreatedAt = null
+    this.paftaModelId = null
+    this.savedModelId = null
+    this.savedName = ''
     this.deleteNotice = ''
     this.deleteError = ''
     this.screen = 'upload'
@@ -681,18 +716,157 @@ Alpine.data('app', () => ({
   },
 
   async deleteData() {
-    if (!this.modelId || this.deleting || this.generating || this.exporting) return
+    if (this.deleting || this.generating || this.exporting) return
     this.deleting = true
     this.deleteError = ''
+    this.deleteNotice = ''
     try {
       await purge()
+      this.savedModelId = null
+      this.savedName = ''
+      this.savedModels = []
+      const stayInLibrary = this.screen === 'library'
       this.clearDeletedData()
-      this.deleteNotice = 'Bu sunucudaki modeller ve fotoğraflar silindi.'
+      try { clearScenarioStorage(localStorage, SCENARIO_KEY + ':') } catch { /* depolama yoksa bir şey kalmamıştır */ }
+      if (stayInLibrary) this.screen = 'library'
+      this.deleteNotice = 'Fotoğraflar, modeller ve yüklü modeller silindi.'
     } catch (error) {
       this.deleteError = error.message
     } finally {
       this.deleting = false
     }
+  },
+
+  // ---------- Yüklü modeller ----------
+  async refreshSavedModels() {
+    try {
+      this.savedModels = await listModels()
+      this.libraryError = ''
+    } catch (error) {
+      this.libraryError = error.message
+    }
+  },
+
+  savedMeta(entry) { return formatSavedDate(entry.created_at) + ' · ' + changeLabel(entry.change_count) },
+
+  openLibrary() {
+    if (this.generating || this.deleting) return
+    if (this.screen !== 'library') this.previousScreen = this.screen
+    this.exitPresentation()
+    this.deleteNotice = ''
+    this.deleteError = ''
+    this.screen = 'library'
+    this.refreshSavedModels()
+  },
+
+  closeLibrary() {
+    this.cancelRename()
+    this.screen = this.previousScreen === 'editor' ? 'editor' : 'upload'
+  },
+
+  startRename(entry) {
+    this.renamingId = entry.id
+    this.renameText = entry.name
+  },
+
+  cancelRename() {
+    this.renamingId = null
+    this.renameText = ''
+  },
+
+  async commitRename(entry) {
+    // Enter ve ardından gelen blur aynı adı iki kez göndermesin
+    if (this.renamingId !== entry.id) return
+    const name = this.renameText.trim()
+    this.cancelRename()
+    if (!name || name === entry.name) return
+    try {
+      const updated = await updateModel(entry.id, { name })
+      Object.assign(entry, updated)
+      if (entry.id === this.savedModelId) this.savedName = updated.name
+      this.libraryError = ''
+    } catch (error) {
+      this.libraryError = error.message
+    }
+  },
+
+  async removeSavedModel(entry) {
+    if (!window.confirm('Bu model kalıcı olarak silinsin mi?')) return
+    try {
+      await deleteModel(entry.id)
+      if (entry.id === this.savedModelId) {
+        this.savedModelId = null
+        this.savedName = ''
+      }
+      try { localStorage.removeItem(SCENARIO_KEY + ':' + entry.id) } catch { /* depolama yok */ }
+    } catch (error) {
+      this.libraryError = error.message
+    }
+    await this.refreshSavedModels()
+  },
+
+  async openSavedModel(entry) {
+    if (this.openingId || this.generating) return
+    this.openingId = entry.id
+    this.libraryError = ''
+    try {
+      this.ensureViewer()
+      this.closePhotoComparison()
+      sentFiles = [] // fotoğraflar saklanmıyor
+      await this.loadModelResult(savedResult(entry))
+      this.photoCameras = {} // "Fotoğraf" düğmesi gizlenir
+      this.buildSeconds = null
+      this.stageTimes = null
+      this.savedModelId = entry.id
+      this.savedName = entry.name
+      this.applySavedNose(entry.nose_values)
+      if (!entry.thumb_url) this.captureThumbnail(entry.id)
+    } catch (error) {
+      this.screen = 'library'
+      this.libraryError = error.message || 'Model açılamadı. Lütfen tekrar deneyin.'
+    } finally {
+      this.openingId = null
+    }
+  },
+
+  // Kayıtlı burun ayarları sonrasına uygulanır; "Geri al" orijinale döner.
+  applySavedNose(values) {
+    const saved = { ...(values ?? {}) }
+    const hasValues = Object.keys(saved).length > 0
+    this.noseValues = saved
+    this.noseHistory = hasValues ? [{}, { ...saved }] : [{}]
+    this.historyIndex = hasValues ? 1 : 0
+    viewer.noseDeformer?.apply(Alpine.raw(this.noseValues))
+    this.refreshMeasurements()
+  },
+
+  async captureThumbnail(id) {
+    try {
+      const blob = await renderThumbnail(viewer.beforeModel, this.framingTarget('face'))
+      if (blob) await uploadThumb(id, blob)
+    } catch (error) {
+      console.warn('Küçük resim kaydedilemedi.', error)
+    }
+    await this.refreshSavedModels()
+    if (id === this.savedModelId) this.savedName = this.savedModels.find(entry => entry.id === id)?.name ?? this.savedName
+  },
+
+  // Açık model kayıtlıysa son burun ayarlarını sunucuya yazar (sessiz; sırayla).
+  persistNose() {
+    const id = this.savedModelId
+    if (!id || MOCK_API) return
+    const values = Object.fromEntries(Object.entries(Alpine.raw(this.noseValues)).filter(([, value]) => value))
+    saveQueue(() => updateModel(id, { nose_values: values })).catch(error => {
+      if (error?.status === 404) {
+        // Kayıt silinmiş: bu model artık kaydedilmez
+        if (this.savedModelId === id) {
+          this.savedModelId = null
+          this.savedName = ''
+        }
+      } else if (!this.modelWarnings.includes(SAVE_FAILED)) {
+        this.modelWarnings.push(SAVE_FAILED)
+      }
+    })
   },
 
   async loadNoseConfig() {
@@ -822,6 +996,7 @@ Alpine.data('app', () => ({
     )) {
       this.noseHistory.splice(this.historyIndex + 1, Infinity, { ...this.noseValues })
       this.historyIndex++
+      this.persistNose()
     }
   },
 
@@ -840,6 +1015,7 @@ Alpine.data('app', () => ({
     this.noseValues = { ...this.noseHistory[index] }
     viewer.noseDeformer?.apply(Alpine.raw(this.noseValues))
     this.refreshMeasurements()
+    this.persistNose()
   },
 
   resetNose() {
