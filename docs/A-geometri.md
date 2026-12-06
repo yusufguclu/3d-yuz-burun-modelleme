@@ -315,7 +315,7 @@ Süre: ısınmış ~1,1 sn (CPU), ısınma ~2,5 sn. Bölgeye göre en büyük ha
 
 ### Faz 3 (01:00–06:00) → G3 (v0.9, özellik dondurma) — isteğe bağlı
 
-- [ ] Saç hacmi: kafa derisini ön ve profil siluetine göre dışa şişir (aynı siluet kodu, sınırlı ve düzgün).
+- [ ] Saç hacmi: kafa derisini ön ve profil siluetine göre dışa şişir (aynı siluet kodu, sınırlı ve düzgün). Plan: [sac-plan.md](sac-plan.md) (Parça 2; Parça 1 B'nin dokusunda gerçek saç).
 - [ ] Daha pürüzsüz profil için bir kez alt bölme (UV yüz köşesi bazında bölünür).
 - [ ] 4+ yüzde parametre ayarı; Frankfort düzlemine hizalama.
 - [ ] B ile: görünüm başına hata eşiği (kötü görünüm dokudan çıkar).
