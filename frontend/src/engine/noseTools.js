@@ -267,8 +267,14 @@ export class NoseDeformer {
     const axisLength = axis ? Math.hypot(...axis) : 0
     const stretch = axisLength && region.axial_radius_mm
       ? ((region.radius_mm / region.axial_radius_mm) ** 2 - 1) / axisLength ** 2 : 0
+    // Burun maskesi burnun dışını kilitler (0) ve kenarında 6 mm'de 0'a iner. Çapası bu geçişte kalan araç
+    // (kanat tabanı ~0,56) çapasını tam hareket ettiremezdi; bu araç için geçiş dikleştirilir:
+    // min(1, maske / çapa maskesi). Maskenin 0 olduğu köşeler yine kilitli kalır.
+    const anchorMask = this.mask && anchors.length ? Math.min(...anchors.map(point => this.maskAt(point))) : 1
+    const maskScale = anchorMask > 0 && anchorMask < 1 ? 1 / anchorMask : 1
     for (const i of this.flameIndices) {
-      const maskWeight = (this.mask ? this.mask.get(i) ?? 0 : 1) * this.anchorProtection[i]
+      const maskValue = this.mask ? Math.min(1, (this.mask.get(i) ?? 0) * maskScale) : 1
+      const maskWeight = maskValue * this.anchorProtection[i]
       if (!maskWeight) continue
       let weight = 0
       if (explicit) {
@@ -405,6 +411,13 @@ export class NoseDeformer {
       }
     }
     return this.vertexMap ? this.glbGroups.get(nearest)[0] : nearest
+  }
+
+  // Bir noktaya en yakın FLAME köşesinin maske ağırlığı (maske yoksa 1).
+  maskAt(point) {
+    if (!this.mask) return 1
+    const i = this.nearestVertex(point)
+    return this.mask.get(this.vertexMap ? this.vertexMap[i] : i) ?? 0
   }
 
   measureTool(tool) {

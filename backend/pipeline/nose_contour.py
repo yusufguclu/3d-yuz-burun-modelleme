@@ -82,6 +82,61 @@ def grads(J: np.ndarray, a: np.ndarray, b: np.ndarray, s: np.ndarray, k: np.ndar
     return ga, gb
 
 
+def normal_rays(pv: np.ndarray, edges: np.ndarray, q: np.ndarray, nrm: np.ndarray, max_dist_px: float = 14.0):
+    """Her kontur noktası q[m] için dış normal nrm[m] boyunca en dış üçgen kenarı kesişimini bulur.
+
+    Döner: (ok, t, a, b, s, k) — t = (p_edge - q)·nrm (piksel; foto dışta ise t < 0).
+    """
+    m_cnt = len(q)
+    ok = np.zeros(m_cnt, dtype=bool)
+    out_t = np.zeros(m_cnt, dtype=np.float64)
+    out_a = np.zeros(m_cnt, dtype=np.int64)
+    out_b = np.zeros(m_cnt, dtype=np.int64)
+    out_s = np.zeros(m_cnt, dtype=np.float64)
+    out_k = np.zeros(m_cnt, dtype=np.float64)
+    if m_cnt == 0 or len(edges) == 0:
+        return ok, out_t, out_a, out_b, out_s, out_k
+
+    pa, pb = pv[edges[:, 0]], pv[edges[:, 1]]
+    tang = np.column_stack([-nrm[:, 1], nrm[:, 0]])
+    for m in range(m_cnt):
+        dpa, dpb = pa - q[m], pb - q[m]
+        ua, ub = dpa @ tang[m], dpb @ tang[m]
+        du = ub - ua
+        cross = (ua * ub <= 0.0) & (np.abs(du) > 1e-6)
+        if not cross.any():
+            continue
+        ta, tb = dpa @ nrm[m], dpb @ nrm[m]
+        dt = tb - ta
+        cross &= np.abs(dt / np.where(np.abs(du) > 1e-6, du, 1.0)) <= 2.2
+        if not cross.any():
+            continue
+        ic = np.flatnonzero(cross)
+        s = -ua[ic] / du[ic]
+        tv = ta[ic] + s * dt[ic]
+        near = np.abs(tv) <= max_dist_px
+        if not near.any():
+            continue
+        ic, s, tv = ic[near], s[near], tv[near]
+        j = int(np.argmax(tv))
+        ej = int(ic[j])
+        ok[m] = True
+        out_t[m] = float(tv[j])
+        out_a[m], out_b[m] = int(edges[ej, 0]), int(edges[ej, 1])
+        out_s[m] = float(s[j])
+        out_k[m] = float((dt[ic[j]]) / du[ic[j]])
+    return ok, out_t, out_a, out_b, out_s, out_k
+
+
+def normal_grads(J: np.ndarray, a: np.ndarray, b: np.ndarray, s: np.ndarray, k: np.ndarray, nrm: np.ndarray):
+    """normal_rays kesişiminin üçgen uç köşelerine göre 3B türevi (px / m). Döner (ga, gb): (K, 3)."""
+    tau = np.column_stack([-nrm[:, 1], nrm[:, 0]])
+    eff = nrm - k[:, None] * tau
+    ga = (1.0 - s)[:, None] * np.einsum("mi,mik->mk", eff, J[a])
+    gb = s[:, None] * np.einsum("mi,mik->mk", eff, J[b])
+    return ga, gb
+
+
 def jac_cam(cam: dict, X: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Oturtma kamerası (dict): piksel izdüşümü, (N, 2, 3) analitik türev ve z derinliği."""
     R = np.asarray(cam["R"], np.float64)
@@ -127,6 +182,11 @@ def landmark_weights(
     yaw_deg = float(np.degrees(np.arctan2(n_fwd[0], -n_fwd[2])))
     pitch_deg = float(np.degrees(np.arcsin(np.clip(-n_fwd[1], -1.0, 1.0))))
 
+    if abs(yaw_deg) >= 24.0:
+        # Çapraz açıda arka tarafta kalan burun kanadı kendini örter: kenar gürültüsünü ele
+        far_alar = (P_world[:, 0] * n_fwd[0] > 0.008) & (ndotv < 0.32)
+        w = np.where(far_alar, 0.0, w)
+
     if abs(yaw_deg) < 18.0 and abs(pitch_deg) < 18.0:
         # Tam ön açıdan yan genişlik (burun kanatları / tabanı) Perspektifsiz okunur
         lateral = np.abs(P_world[:, 0]) > 0.008
@@ -139,3 +199,25 @@ def landmark_weights(
     if kind == "frame":
         w = w * 0.65
     return w
+
+
+def landmark_axis_scales(
+    cam: dict,
+    P_world: np.ndarray,
+    has_profile: bool,
+    n_views: int,
+) -> tuple[float, np.ndarray]:
+    """Çoklu karelerde nokta toplam ağırlığını dengeler; profil varken orta hat Y eğilimini yumuşatır."""
+    lv_scale = 1.0 / float(np.sqrt(max(1.0, n_views / 3.0)))
+    R_c = np.asarray(cam["R"], np.float64)
+    n_fwd = R_c @ np.array([0.0, 0.0, 1.0], dtype=np.float64)
+    is_front = abs(float(np.degrees(np.arctan2(n_fwd[0], -n_fwd[2])))) < 18.0
+    scales = np.empty((len(P_world), 2), dtype=np.float64)
+    if has_profile:
+        mid = (np.abs(P_world[:, 0]) < 0.006) & (P_world[:, 1] > -0.021)
+        scales[:, 0] = 1.0 if is_front else 0.40
+        scales[:, 1] = np.where(mid, 0.12, 0.85 if is_front else 0.40)
+    else:
+        scales[:, 0] = 1.0 if is_front else 0.45
+        scales[:, 1] = 1.0 if is_front else 0.45
+    return lv_scale, scales
