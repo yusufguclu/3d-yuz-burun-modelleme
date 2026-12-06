@@ -147,7 +147,7 @@
                 <hr />
                 <button type="button" :disabled="exporting || generating" @click="exportModel('original'); $el.closest('details').open = false">Orijinal model (GLB)</button>
                 <button type="button" :disabled="exporting || generating" @click="exportModel('edited'); $el.closest('details').open = false">Düzenlenmiş model (GLB)</button>
-                <button type="button" :disabled="exporting || generating" @click="exportModel('obj'); $el.closest('details').open = false">Düzenlenmiş model (OBJ)</button>
+                <button type="button" :disabled="exporting || generating" @click="exportModel('obj'); $el.closest('details').open = false">Düzenlenmiş model (OBJ, ZIP)</button>
                 <button type="button" :disabled="exporting || generating" @click="exportModel('changes'); $el.closest('details').open = false">Değişiklik listesi (JSON)</button>
               </div>
             </details>

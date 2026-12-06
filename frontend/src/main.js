@@ -7,7 +7,7 @@ import { NoseDeformer } from './engine/noseTools.js'
 import { enableRelight, setRelight, setSkinStretch, syncBeforeNormals, updateSkinStretch } from './engine/skinRelight.js'
 import { STRETCH_RANGE } from './engine/stretchMap.js'
 import { VertexPicker } from './engine/vertexPicker.js'
-import { downloadFile, downloadJson, exportGlb, exportObj, exportTexture, makeChangesDocument } from './modelExport.js'
+import { downloadFile, downloadJson, exportGlb, exportObjZip, makeChangesDocument } from './modelExport.js'
 import { renderPickerLabels } from './pickerLabels.js'
 import { MEASUREMENTS, ModelMeasurements } from './engine/measurements.js'
 import { MeasurementGuides } from './engine/measurementGuides.js'
@@ -1207,10 +1207,8 @@ Alpine.data('app', () => ({
         const file = await encodePafta(sheet, extension)
         downloadFile(`${filename}-pafta.${extension}`, file, file.type)
       } else if (format === 'obj') {
-        const obj = await exportObj(viewer.model)
-        const png = await exportTexture(viewer.headMesh)
-        downloadFile(`${filename}-duzenlenmis.obj`, obj, 'text/plain')
-        if (png) downloadFile(`${filename}-texture.png`, png, 'image/png')
+        const zip = await exportObjZip(viewer.model)
+        downloadFile(`${filename}-duzenlenmis.zip`, zip, 'application/zip')
       } else {
         const original = format === 'original'
         const glb = await exportGlb(original ? viewer.beforeModel : viewer.model)
