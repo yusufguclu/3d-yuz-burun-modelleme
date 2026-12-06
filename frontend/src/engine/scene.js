@@ -51,16 +51,29 @@ export function standardViewPosition(name, camera, target, radius) {
   ).multiplyScalar(fitDistance(camera, radius)).add(target)
 }
 
-export function addStudioLights(scene, camera) {
-  scene.add(new THREE.HemisphereLight(0xffffff, 0xd8d0c8, 1.6))
+export function addStudioLights(scene, camera, mode = 'studio') {
+  const hemi = new THREE.HemisphereLight(0xffffff, 0xd8d0c8, 1.6)
   const key = new THREE.DirectionalLight(0xffffff, 1.2)
   key.position.set(0.6, 0.8, 1.2)
   const fillL = new THREE.DirectionalLight(0xffffff, 0.6)
   fillL.position.set(-1.0, 0.3, 0.8)
   const fillB = new THREE.DirectionalLight(0xffffff, 0.4)
   fillB.position.set(0, -0.8, 1.0)
+  for (const light of [hemi, key, fillL, fillB]) light.userData.lightMode = 'studio'
+  // Fotoğraf ışığı: doku fotoğrafın ışığını zaten taşır. Yalnız ortam ışığı (yoğunluk π) Lambert yüzeyde
+  // dokuyu olduğu gibi gösterir; sahne ışığı eklenmez, çift gölge oluşmaz.
+  const flat = new THREE.AmbientLight(0xffffff, Math.PI)
+  flat.userData.lightMode = 'photo'
+  scene.add(hemi, flat)
   camera.add(key, fillL, fillB)
   scene.add(camera)
+  setLightMode(scene, mode)
+}
+
+export function setLightMode(scene, mode) {
+  scene.traverse(object => {
+    if (object.isLight && object.userData.lightMode) object.visible = object.userData.lightMode === mode
+  })
 }
 
 export class Viewer {
@@ -107,7 +120,8 @@ export class Viewer {
       }
     })
 
-    addStudioLights(this.scene, this.camera)
+    this.lightMode = 'studio'
+    addStudioLights(this.scene, this.camera, this.lightMode)
     this._tween = null
     this._clock = new THREE.Clock()
 
@@ -154,7 +168,7 @@ export class Viewer {
     this.clearPhotoComparison()
     const scene = new THREE.Scene()
     const camera = createPhotoCamera(calibration)
-    addStudioLights(scene, camera)
+    addStudioLights(scene, camera, this.lightMode)
     const model = clone(this.beforeModel)
     model.visible = true
     scene.add(model)
@@ -162,6 +176,14 @@ export class Viewer {
     this.photoComparison = { stage, scene, camera, wireframe }
     stage.appendChild(this.renderer.domElement)
     this._resize()
+  }
+
+  // 'studio' (sahne ışıkları) ya da 'photo' (yalnız doku). Fotoğraf karşılaştırması da aynı modu kullanır.
+  setLightMode(mode) {
+    this.lightMode = mode === 'photo' ? 'photo' : 'studio'
+    setLightMode(this.scene, this.lightMode)
+    if (this.photoComparison) setLightMode(this.photoComparison.scene, this.lightMode)
+    return this.lightMode
   }
 
   setPhotoWireframe(enabled) {

@@ -76,6 +76,7 @@
                         </template>
                       </select>
                       <p x-show="!photo.slot" class="photo-note">Yüz bulunamadı ya da açı belirsiz.</p>
+                      <p x-show="photo.slot === 'front' && !photo.faceFound" class="photo-note">Bu fotoğrafta yüz bulunamadı; ön fotoğraf olarak kullanılamaz.</p>
                       <template x-for="(warning, index) in photo.warnings" :key="index">
                         <p class="photo-note" x-text="warning"></p>
                       </template>
@@ -129,6 +130,7 @@
           <div class="flex min-w-0 flex-wrap items-center gap-x-4 gap-y-1">
             <p class="wordmark"><span class="wordmark-mark">●</span> Burun simülasyonu</p>
             <span class="model-meta truncate" x-text="modelLabel"></span>
+            <span x-show="reconstruction?.videoFrames" x-cloak class="chip-badge num" x-text="'Video kullanıldı: ' + reconstruction?.videoFrames + ' kare'"></span>
           </div>
           <div class="flex flex-wrap items-center gap-1">
             <button type="button" class="btn" @click="enterPresentation()" :disabled="!info.vertexCount">Sunum</button>
@@ -209,6 +211,8 @@
             <button type="button" class="toggle" x-show="!photoActive" @click="toggleMeasurements()" :aria-pressed="measurementsVisible"
                     :disabled="!Object.keys(measurementValues.before).length"><span class="toolbar-long">Ölçüm çizgileri</span><span class="toolbar-short">Ölçüm</span></button>
             <button type="button" class="toggle" x-show="!photoActive" @click="toggleDifferenceMap()" :aria-pressed="differenceMapOn" :disabled="!info.vertexCount"><span class="toolbar-long">Fark haritası</span><span class="toolbar-short">Fark</span></button>
+            <button type="button" class="toggle" x-show="info.hasTexture" x-cloak @click="toggleLightMode()" :aria-pressed="lightMode === 'photo'"
+                    title="Fotoğraf ışığı: dokuyu sahne ışığı eklemeden, fotoğraftaki haliyle gösterir"><span class="toolbar-long">Fotoğraf ışığı</span><span class="toolbar-short">Işık</span></button>
           </div>
 
           <!-- Fotoğraf modu ayarları -->
@@ -420,6 +424,18 @@
               <div class="kv" x-show="geometrySource"><span>Şekil kaynağı</span>
                 <span :style="{ color: geometrySource === 'fit' ? 'var(--ok)' : '#8A4B08', fontWeight: 700 }"
                       x-text="geometrySource === 'fit' ? 'Kişiye özel oturtma' : geometrySource === 'template' ? 'Ortalama şablon' : 'Geçici kafa'"></span></div>
+              <template x-if="reconstruction?.rows.length">
+                <div>
+                  <h2 class="group-title">Kişiye özellik</h2>
+                  <template x-for="row in reconstruction.rows" :key="row.label">
+                    <div>
+                      <div class="kv"><span x-text="row.label"></span>
+                        <span class="text-right" :style="row.ok === undefined ? null : { color: row.ok ? 'var(--ok)' : '#8A4B08', fontWeight: 700 }" x-text="row.value"></span></div>
+                      <p x-show="row.note" class="note" style="margin-top: 0" x-text="row.note"></p>
+                    </div>
+                  </template>
+                </div>
+              </template>
 
               <h2 class="group-title">Araç doğrulaması</h2>
               <p class="note" style="margin-top: 0">Her araç uç değerlerinde çalıştırılır; kaydırıcıdaki değerin modelde gerçekten o kadar mm ya da derece değiştirdiği ölçülür.</p>
