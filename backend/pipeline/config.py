@@ -18,6 +18,9 @@ OUTPUT_ROOT = REPO_ROOT / "outputs"
 # Yüklenen ham dosyalar: hiçbir zaman sunulmaz (.gitignore'daki workspace/ altında).
 # data/ bilerek kullanılmıyor: orada ekibin test çekimleri durur ve purge onu silmemeli.
 UPLOAD_ROOT = REPO_ROOT / "workspace" / "uploads"
+# Yüklü modeller (model + burun ayarları, fotoğraf yok): /saved/{id}/... olarak sunulur.
+# Açılış temizliği dokunmaz; yalnız /api/purge ("Verileri sil") siler.
+SAVED_ROOT = REPO_ROOT / "workspace" / "saved"
 
 ASSETS_DIR = REPO_ROOT / "assets"
 TEMPLATE_GLB = ASSETS_DIR / "flame_base.glb"  # A'nın Adım 0 dosyası
