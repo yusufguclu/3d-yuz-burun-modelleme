@@ -4,7 +4,7 @@ import { Vector3 } from 'three'
 import { Viewer, VIEWS } from './engine/scene.js'
 import { photoAnchorPoints } from './engine/photoCamera.js'
 import { NoseDeformer } from './engine/noseTools.js'
-import { enableRelight, setRelight, syncBeforeNormals } from './engine/skinRelight.js'
+import { enableRelight, setRelight, setSkinStretch, syncBeforeNormals, updateSkinStretch } from './engine/skinRelight.js'
 import { STRETCH_RANGE } from './engine/stretchMap.js'
 import { VertexPicker } from './engine/vertexPicker.js'
 import { downloadFile, downloadJson, exportGlb, exportObj, exportTexture, makeChangesDocument } from './modelExport.js'
@@ -259,6 +259,7 @@ Alpine.data('app', () => ({
   stretchStats: null,
   stretchRangePct: Math.round(STRETCH_RANGE * 100),
   relightOn: true,
+  skinStretchOn: true,
   measurementsVisible: false,
   measurementRows: MEASUREMENTS,
   measurementValues: { before: {}, after: {} },
@@ -711,6 +712,7 @@ Alpine.data('app', () => ({
       : null
     if (viewer.noseDeformer) {
       enableRelight(head, this.relightOn)
+      setSkinStretch(head, this.skinStretchOn)
       syncBeforeNormals(viewer.beforeHeadMesh, head)
     }
     modelMeasurements = viewer.noseDeformer && viewer.beforeHeadMesh
@@ -986,6 +988,7 @@ Alpine.data('app', () => ({
     this.measurementValues = { before: snapshot?.before.values ?? {}, after: snapshot?.after.values ?? {} }
     if (this.measurementsVisible) measurementGuides.update(snapshot)
     this.stretchStats = viewer?.stretchMap ? { ...viewer.stretchMap.update() } : null
+    updateSkinStretch(viewer?.headMesh)
   },
 
   toggleMeasurements() {
@@ -1078,6 +1081,11 @@ Alpine.data('app', () => ({
   toggleRelight() {
     this.relightOn = !this.relightOn
     setRelight(viewer?.headMesh, this.relightOn)
+  },
+
+  toggleSkinStretch() {
+    this.skinStretchOn = !this.skinStretchOn
+    setSkinStretch(viewer?.headMesh, this.skinStretchOn)
   },
 
   formatPercent(value) {
