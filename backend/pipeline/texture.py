@@ -839,6 +839,22 @@ def _scalp_weights_torch(pos_t: object, ear_t: object | None = None) -> object:
     return _torch.clamp(scalp_w, 0.0, 1.0)
 
 
+def _hair_keep_weight_torch(pos_t: object, ear_t: object | None, buzzcut_scalp: bool, scalp_w_t: object) -> object:
+    """`_hair_keep_weight`'in GPU karşılığı (aynı kural): buzzcut'ta yalnız yüz çekirdeği, kapalıyken kafa
+    derisindeki saç da; iki kipte de kulak kepçesi hariç. `scalp_w_t` = `_scalp_weights_torch(pos_t, ear_t)`."""
+    hairline_curve_t = 0.084 - 1.15 * (pos_t[:, 0] ** 2) - 0.16 * _torch.clamp(0.010 - pos_t[:, 2], 0.0, 0.08)
+    fc_y_t = _torch.clamp((hairline_curve_t - pos_t[:, 1]) / 0.022 + 0.5, 0.0, 1.0) * _torch.clamp(
+        (pos_t[:, 1] - (-0.112)) / 0.018 + 0.5, 0.0, 1.0
+    )
+    fc_z_t = _torch.clamp((pos_t[:, 2] - (-0.074)) / 0.024 + 0.5, 0.0, 1.0)
+    keep_t = fc_y_t * fc_z_t
+    if not buzzcut_scalp:
+        keep_t = _torch.maximum(keep_t, scalp_w_t)
+    if ear_t is not None:
+        keep_t = keep_t * (1.0 - _torch.clamp((ear_t - 0.35) / 0.55, 0.0, 1.0))
+    return keep_t
+
+
 def _hair_keep_weight(
     pos: np.ndarray,
     ear_mask: np.ndarray | None,
@@ -866,6 +882,7 @@ def _hair_keep_weight(
             scalp_w = _compute_smooth_scalp_weights(pos, ear_mask)
         keep_w = np.maximum(keep_w, scalp_w)
     if ear_mask is not None:
+        # Yüz çekirdeği için gerekli; scalp_w zaten (1 − ear) ile sönük, ek etkisi yalnız 0.35 < ear < 0.9 geçişinde
         keep_w = keep_w * (1.0 - np.clip((ear_mask - 0.35) / 0.55, 0.0, 1.0))
     return keep_w.astype(np.float32)
 
@@ -1139,20 +1156,10 @@ def _blend_multiview_cuda(
         px_t = _torch.from_numpy(rc.px.astype(np.int64)).to(dev, non_blocking=True)
         n_tex = pos_t.shape[0]
 
-        hairline_curve_t = 0.084 - 1.15 * (pos_t[:, 0] ** 2) - 0.16 * _torch.clamp(0.010 - pos_t[:, 2], 0.0, 0.08)
-        fc_y_t = _torch.clamp((hairline_curve_t - pos_t[:, 1]) / 0.022 + 0.5, 0.0, 1.0) * _torch.clamp(
-            (pos_t[:, 1] - (-0.112)) / 0.018 + 0.5, 0.0, 1.0
-        )
-        fc_z_t = _torch.clamp((pos_t[:, 2] - (-0.074)) / 0.024 + 0.5, 0.0, 1.0)
-        # Saç pikseli tutulma ağırlığı (`_hair_keep_weight` ile aynı kural): buzzcut'ta yalnız yüz çekirdeği,
-        # kapalıyken kafa derisindeki saç da; iki kipte de kulak kepçesi hariç
-        hair_keep_all = fc_y_t * fc_z_t
+        # Kafa derisi ağırlığı ve saç pikseli tutulma ağırlığı bir kez, tüm texel'ler için
         ear_t = _torch.from_numpy(ear_mask).to(dev, non_blocking=True) if ear_mask is not None else None
         scalp_w_t = _scalp_weights_torch(pos_t, ear_t)
-        if not buzzcut_scalp:
-            hair_keep_all = _torch.maximum(hair_keep_all, scalp_w_t)
-        if ear_t is not None:
-            hair_keep_all = hair_keep_all * (1.0 - _torch.clamp((ear_t - 0.35) / 0.55, 0.0, 1.0))
+        hair_keep_all = _hair_keep_weight_torch(pos_t, ear_t, buzzcut_scalp, scalp_w_t)
         neck_low_all = -0.120 + 0.036 * _torch.clamp((-0.005 - pos_t[:, 2]) / 0.050, 0.0, 1.0)
         neck_fade_all = _torch.clamp((pos_t[:, 1] - neck_low_all) / 0.022, 0.0, 1.0)
         prof_lat_all = _torch.maximum(

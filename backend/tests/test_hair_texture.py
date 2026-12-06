@@ -1,6 +1,8 @@
 """Kafa derisindeki saç dokusu (texture.py) sentetik testleri. Kullanım: python -m backend.tests.test_hair_texture"""
 from __future__ import annotations
 
+import os
+
 import cv2
 import numpy as np
 
@@ -14,6 +16,7 @@ from backend.pipeline.texture import (
     CameraView,
     _compute_smooth_scalp_weights,
     _hair_keep_weight,
+    _hair_keep_weight_torch,
     _scalp_weights_torch,
     blend_multiview_texture,
 )
@@ -107,23 +110,47 @@ def _lum(rgb: np.ndarray) -> np.ndarray:
     return 0.299 * rgb[..., 0] + 0.587 * rgb[..., 1] + 0.114 * rgb[..., 2]
 
 
+_SKIPPED: list[str] = []  # atlanan denetimler; main() sonunda görünür yazılır, geçti sayılmaz
+
+
+def _skip(what: str, line: str) -> None:
+    _SKIPPED.append(what)
+    print(f"  {line}")
+
+
+def _cuda_ok(what: str) -> bool:
+    if torch is not None and torch.cuda.is_available():
+        return True
+    _skip(what, f"{what}: atlandı (CUDA yok)")
+    return False
+
+
 # ---------------------------------------------------------------- testler
 
 def test_buzzcut_output_unchanged():
+    """Buzzcut kipi a14c924'teki (değişmemiş texture.py) çıktıyla aynı kalır. Altın dosya yoksa test kendini
+    tabanlamaz, atlanır; altınlar yalnız HAIR_GOLDEN_WRITE=1 ile (değişmemiş kodda) yazılır."""
+    write = os.environ.get("HAIR_GOLDEN_WRITE") == "1"
     saved = texture._HAS_CUDA
     try:
         for cuda in _paths():                       # [False] + ([True] if torch.cuda.is_available())
+            name = "cuda" if cuda else "cpu"
+            gold = ROOT / "workspace" / "debug" / f"hair_golden_{name}.npy"
+            if not write and not gold.exists():
+                _skip(f"buzzcut {name}", f"ATLANDI: altın dosya yok ({gold}); üretmek için HAIR_GOLDEN_WRITE=1")
+                continue
             texture._HAS_CUDA = cuda
             tex, _ = blend_multiview_texture(V0, [_synthetic_front_view(hair=True)], buzzcut_scalp=True)
-            gold = ROOT / "workspace" / "debug" / f"hair_golden_{'cuda' if cuda else 'cpu'}.npy"
-            if not gold.exists():
+            if write:
                 gold.parent.mkdir(parents=True, exist_ok=True)
                 np.save(gold, tex)
-                print(f"  altın dosya yazıldı: {gold.name}")
+                print(f"  altın dosya yazıldı: {gold}")
                 continue
             diff = int(np.abs(tex.astype(int) - np.load(gold).astype(int)).max())
-            print(f"  buzzcut {'cuda' if cuda else 'cpu'}: altınla en büyük fark {diff}")
+            print(f"  buzzcut {name}: altınla en büyük fark {diff}")
             assert diff <= 1
+        if not _paths()[1:]:
+            _skip("buzzcut cuda", "buzzcut cuda: atlandı (CUDA yok)")
     finally:
         texture._HAS_CUDA = saved
 
@@ -142,7 +169,7 @@ def test_hair_keep_weight():
 
 
 def test_scalp_weights_torch_matches_numpy():
-    if torch is None or not torch.cuda.is_available():
+    if not _cuda_ok("test_scalp_weights_torch_matches_numpy"):
         return
     ear = texture._build_uv_ear_mask(TPL, RC, POS, 2048)
     ref = _compute_smooth_scalp_weights(POS, ear_mask=ear)
@@ -150,11 +177,27 @@ def test_scalp_weights_torch_matches_numpy():
     assert np.abs(got - ref).max() <= 1e-5
 
 
+def test_hair_keep_torch_matches_numpy():
+    """CUDA yolundaki saç tutma ağırlığı CPU kuralıyla (`_hair_keep_weight`) iki kipte de aynı."""
+    if not _cuda_ok("test_hair_keep_torch_matches_numpy"):
+        return
+    ear = texture._build_uv_ear_mask(TPL, RC, POS, 2048)
+    pos_t, ear_t = torch.from_numpy(POS).cuda(), torch.from_numpy(ear).cuda()
+    scalp_np = _compute_smooth_scalp_weights(POS, ear_mask=ear)
+    scalp_t = _scalp_weights_torch(pos_t, ear_t)
+    for buzzcut in (True, False):
+        ref = _hair_keep_weight(POS, ear, buzzcut_scalp=buzzcut, scalp_w=scalp_np)
+        got = _hair_keep_weight_torch(pos_t, ear_t, buzzcut, scalp_t).cpu().numpy()
+        diff = float(np.abs(got - ref).max())
+        print(f"  hair_keep torch-numpy (buzzcut={buzzcut}): en büyük fark {diff:.2e}")
+        assert diff <= 1e-5
+
+
 def main():
     for name, fn in sorted(globals().items()):
         if name.startswith("test_") and callable(fn):
             fn()
-    print("OK")
+    print("OK" if not _SKIPPED else f"OK ({len(_SKIPPED)} denetim atlandı, geçti sayılmaz: {', '.join(_SKIPPED)})")
 
 
 if __name__ == "__main__":
