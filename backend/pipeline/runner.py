@@ -233,6 +233,12 @@ def run(views: list[View], ctx: Context) -> dict:
                 geometry = g
                 if not ctx.safe_mode:
                     geometry = nose.refine_nose(geometry, views, ctx)
+                try:  # göz düzeltmeleri burundan SONRA: burun aşaması main'deki başın aynısını görür
+                    from .fitting import finish_eyes
+
+                    geometry = finish_eyes(geometry)
+                except Exception as exc:
+                    ctx.debug["eyes"] = f"{type(exc).__name__}: {exc}"
 
         # 4) Doku (B) --------------------------------------------------------
         with timer.stage("texture", "Doku oluşturulamadı; model dokusuz gösteriliyor."):
