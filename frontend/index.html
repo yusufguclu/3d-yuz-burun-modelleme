@@ -155,7 +155,7 @@
             <button type="button" class="btn btn-danger" @click="$refs.deleteDialog.showModal()" :disabled="!modelId || generating || deleting || exporting"
                     x-text="deleting ? 'Siliniyor…' : 'Verileri sil'"></button>
           </div>
-          <div x-show="exporting || exportError || deleteError || modelWarnings.length" class="w-full text-sm">
+          <div x-show="exporting || exportError || deleteError || modelWarnings.length" class="topbar-status text-sm">
             <p x-show="exporting" role="status" style="color: var(--muted)">Dosya hazırlanıyor…</p>
             <p x-show="deleteError" role="alert" style="color: var(--danger)" x-text="deleteError"></p>
             <p x-show="exportError" role="alert" style="color: var(--danger)" x-text="exportError"></p>
