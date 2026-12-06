@@ -18,7 +18,7 @@
 - Kayıtlar tek tek ya da "Verileri sil" ile topluca silinebilir.
 
 **Hedef olmayanlar**
-- Fotoğrafları saklamak. Bu yüzden kayıtlı modelde "Fotoğraf" ve "Fotoğraf ışığı" görünümleri çalışmaz. Bu bilinçli bir karar.
+- Fotoğrafları saklamak. Bu yüzden kayıtlı modelde fotoğrafla üst üste koyan "Fotoğraf" karşılaştırması çalışmaz. Bu bilinçli bir karar. "Fotoğraf ışığı" fotoğraflara değil modelin dokusuna dayandığı için çalışmaya devam eder.
 - Birden çok kullanıcı, hesap, bulut eşitleme.
 - Ayar geçmişini (geri al adımlarını) saklamak. Yalnızca son hâl saklanır.
 - Saç işinin (feat/sac-tam) dosyalarına dokunmak.
@@ -86,13 +86,13 @@ Aşağıdakiler kullanıcının kararlarından çıkan yapı. "(benim kararım)"
 
 **Eski modeller ve sınır:** Bu özellikten önce üretilip `outputs/` klasöründe duran modeller listeye taşınmaz. Kayıt sayısına sınır konmaz, model başına yaklaşık 0,6 MB yer tutar (benim kararım).
 
-**Ad:** "Model N" biçimindedir. N, mevcut "Model K" adlarındaki en büyük K + 1 olur (silmeden sonra numara tekrar etmez, benim kararım).
+**Ad:** "Model N" biçimindedir. Silmeden sonra numara tekrar etmez (benim kararım). Bunun için son verilen numara `workspace/saved/.sayac` dosyasında tutulur. N, sayaç ile mevcut "Model K" adlarındaki en büyük K'nın büyüğüne 1 eklenerek bulunur. Toplu silme sayacı da siler, numaralar 1'den başlar.
 
 **Uçlar:**
 
 | Uç | Girdi | Çıktı |
 |---|---|---|
-| `GET /api/models` | — | `{"models": [{id, name, created_at, updated_at, change_count, model_url, model_json_url, thumb_url}]}`, yeniden eskiye sıralı. `thumb_url` küçük resim yoksa `null`. `change_count` = sıfır olmayan ayar sayısı |
+| `GET /api/models` | — | `{"models": [{id, name, created_at, updated_at, nose_values, change_count, model_url, model_json_url, thumb_url}]}`, yeniden eskiye sıralı. `thumb_url` küçük resim yoksa `null`. `change_count` = sıfır olmayan ayar sayısı |
 | `PUT /api/models/{id}` | JSON `{name?, nose_values?}` | güncel kayıt |
 | `PUT /api/models/{id}/thumb` | multipart `file` (JPEG, ≤ 300 KB) | `{ok: true}` |
 | `DELETE /api/models/{id}` | — | `{ok: true}` |
@@ -126,7 +126,7 @@ Aşağıdakiler kullanıcının kararlarından çıkan yapı. "(benim kararım)"
 - Kayıtlı model için verilen değer `{model_id, model_url, model_json_url}` olur.
 - `initNose()`'dan sonra kayıtlı `nose_values` uygulanır. Geçmiş `[{}, kayıtlı]` olarak kurulur ve `historyIndex = 1` yapılır, böylece "Geri al" orijinale döner. Ölçümler tazelenir.
 - Kronometre çalışmaz, `buildSeconds = null` olur. Üst bardaki süre rozetinin yerinde "Kayıtlı model" yazar (benim kararım).
-- `sentFiles` boş olur. "Fotoğraf" düzeni ve "Fotoğraf ışığı" kayıtlı modelde devre dışıdır. Üzerine gelince "Kayıtlı modelde fotoğraflar saklanmıyor" açıklaması görünür.
+- `sentFiles` ve `photoCameras` boş olur. Böylece "Fotoğraf" düğmesi, şablon modelde olduğu gibi gizlenir. "Fotoğraf ışığı" dokuyu kullandığı için çalışmaya devam eder.
 
 **Otomatik kayıt:**
 - Ayarların kalıcı hâle geldiği iki yerde `PUT /api/models/{id}` çağrılır, gövdesi `{nose_values}` olur:
