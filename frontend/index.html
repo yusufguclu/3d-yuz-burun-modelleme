@@ -193,6 +193,7 @@
             <span class="model-meta truncate" x-text="modelLabel"></span>
             <span x-show="buildSeconds !== null" x-cloak class="chip-badge num" title="“3D modeli oluştur”a basıldığı andan model ekranda çizilene kadar geçen süre"
                   x-text="'Model ' + buildSecondsText + '’de hazır'"></span>
+            <span x-show="savedModelId && buildSeconds === null" x-cloak class="chip-badge" title="Yüklü modellerden açıldı; burun ayarları kendiliğinden kaydedilir">Kayıtlı model</span>
             <span x-show="reconstruction?.videoFrames" x-cloak class="chip-badge num" x-text="'Video kullanıldı: ' + reconstruction?.videoFrames + ' kare'"></span>
           </div>
           <div class="flex flex-wrap items-center gap-1">

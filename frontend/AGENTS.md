@@ -21,8 +21,9 @@ Telefonla çekilmiş ön ve ±45° fotoğraflardan kişiye özgü, dokulu FLAME 
 - FLAME: 5023 vertex, sabit numaralar. Dokulu GLB'lerde UV dikişleri vertex'leri çoğaltabilir (>5023). Bu yüzden araçlar vertex numarasıyla değil ÇAPA KOORDİNATLARIYLA çalışır; aynı konumdaki kopyalar aynı hareketi alır.
 
 ## Dosya haritası
-- `index.html` — tüm ekranlar (Alpine `x-data="app"`): yükleme ekranı ve editör.
-- `src/main.js` — Alpine `app`: ekran durumu, yükleme/kronometre, araç değerleri, geçmiş, dışa aktarma.
+- `index.html` — tüm ekranlar (Alpine `x-data="app"`): yükleme ekranı, yüklü modeller (`screen === 'library'`) ve editör.
+- `src/main.js` — Alpine `app`: ekran durumu, yükleme/kronometre, araç değerleri, geçmiş, dışa aktarma. `loadModelResult(result)` yeni taramayı ve kayıtlı modeli aynı yoldan yükler; `openSavedModel(entry)` kayıtlı ayarları uygular (geçmiş `[{}, kayıtlı]`); `persistNose()` geri al adımı yazılınca ve geri al/ileri al'da açık kayda yazar.
+- `src/thumbnail.js` — `renderThumbnail(model, target)`: geçici sahnede öncesi modelin önden JPEG küçük resmi (Blob ya da null).
 - `src/api.js` — arka uç istemcisi (`check`, `reconstruct`, `purge`, `outputPath`; yüklü modeller: `listModels`, `updateModel`, `uploadThumb`, `deleteModel`). Hata nesnesinde `status` (HTTP kodu) bulunur. Mock modu `?mock` (yüklü model listesi boş).
 - `src/library.js` — yüklü modeller sayfasının saf yardımcıları: `formatSavedDate`, `changeLabel`, `savedResult`, `clearScenarioStorage`, `createSerialQueue`. Testi `src/library.test.js`: `TZ=Europe/Istanbul node --test src/library.test.js` (bağımlılık yok, derlemeye girmez).
 - `src/config.js` — `MOCK_API`.
@@ -107,6 +108,6 @@ Birim "°" ise JSON'da "deg". `measurements.before` ve `measurements.after` öl�
 - İşlevler: Tek görünümde Boşluk basılıyken öncesi; senaryolar (en fazla 3, localStorage, JSON'a ve paftaya adı yazılır); sunum modu (Esc ile çıkış, döner tabla ~20 sn/tur, reduced-motion'da kapalı); estetik oranlar (Goode 0,55–0,60, nazolabial 90–110°, nazofrontal 115–135°); slider'a çift tık o aracı sıfırlar. Geri al: fareyle sürükleme bırakınca bir adım; klavyeyle ardışık değişiklikler (aralarında < 1 sn) tek adım, kaydırıcıdan çıkınca ya da Geri al'a basınca hemen yazılır.
 
 ## Durum (güncel tut)
-Bitti: sahne, 6 görünüm (1–6 kısayol), GLB yükleme + sürükle-bırak, yan yana/perde/tek karşılaştırma, yüz ve burun kadrajı, deformasyon motoru, 12 araç, çoklu referans görünüm, geri al/ileri al/sıfırla, verify(), ölçüm çizgileri (F15), fark haritası (F16), pafta PNG/PDF (F17), mobil düzen ve dokunma kontrolleri (F19), dışa aktarma, köşe seçici, yükleme ekranı + /api/check yerleşimi + kronometre + mock, purge, fotoğrafla örtüşme görünümü (kalibre kamera, saydamlık, kenar çizgileri ve 2B çapalar).
-Doğrulama bekliyor: gerçek model ve fotoğraflarla örtüşme kontrolü.
+Bitti: sahne, 6 görünüm (1–6 kısayol), GLB yükleme + sürükle-bırak, yan yana/perde/tek karşılaştırma, yüz ve burun kadrajı, deformasyon motoru, 12 araç, çoklu referans görünüm, geri al/ileri al/sıfırla, verify(), ölçüm çizgileri (F15), fark haritası (F16), pafta PNG/PDF (F17), mobil düzen ve dokunma kontrolleri (F19), dışa aktarma, köşe seçici, yükleme ekranı + /api/check yerleşimi + kronometre + mock, purge, fotoğrafla örtüşme görünümü (kalibre kamera, saydamlık, kenar çizgileri ve 2B çapalar), yüklü modeller (kart sayfası, açma, ad değiştirme, silme, burun ayarlarının otomatik kaydı, küçük resim; kayıtlı modelde "Fotoğraf" görünümü yok çünkü fotoğraflar saklanmıyor).
+Doğrulama bekliyor: gerçek model ve fotoğraflarla örtüşme kontrolü; yüklü modellerin gerçek taramayla uçtan uca denenmesi.
 Kapılar: G1 19:30 uçtan uca · G2 01:00 F1–F12 tamam · G3 06:00 özellik dondurma.
