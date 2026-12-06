@@ -204,7 +204,7 @@
               </div>
               <p x-show="photoMessage" x-text="photoMessage" role="status" class="absolute inset-x-4 text-center font-bold text-white"></p>
               <span x-show="photoCameras[photoSlot]" class="stage-label absolute right-3 bottom-3 z-10 num"
-                    x-text="'Ortalama sapma: ' + photoCameras[photoSlot]?.reproj_error_px + ' px'"></span>
+                    x-text="'Ortalama sapma: ' + formatMeasurement(photoCameras[photoSlot]?.reproj_error_px, 'px')"></span>
             </div>
           </div>
           <div id="picker-labels" x-show="debugPicker && !photoActive" class="pointer-events-none absolute inset-0 overflow-hidden" aria-hidden="true"></div>
@@ -505,7 +505,7 @@
                     <tr>
                       <th scope="row" style="font-weight: 400" x-text="row.name"></th>
                       <td x-text="Number.isFinite(row.hata) ? row.hata.toFixed(3) + ' ' + row.unit : '—'"></td>
-                      <td x-text="row.max_dönüş.toFixed(0) + '°'"></td>
+                      <td x-text="row.max_dönüş?.toFixed ? formatMeasurement(row.max_dönüş, '°') : '—'"></td>
                       <td :style="{ color: row.ok ? 'var(--ok)' : '#8A4B08', fontWeight: 700 }" x-text="row.ok ? 'Geçti' : 'Kaldı'"></td>
                     </tr>
                   </template>
