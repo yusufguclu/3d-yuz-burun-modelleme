@@ -435,6 +435,11 @@
                 <input type="checkbox" :checked="relightOn" @change="toggleRelight()" />
               </label>
               <p class="note" style="margin-top: 0">Fotoğraftaki parlama ve gölgeler burnun yeni şekline göre yeniden dağıtılır; değişmeyen yerler aynı kalır.</p>
+              <label class="kv" style="cursor: pointer">
+                <span>Deri gerilmesini yüzde göster</span>
+                <input type="checkbox" :checked="skinStretchOn" @change="toggleSkinStretch()" />
+              </label>
+              <p class="note" style="margin-top: 0">Gerilen deri hafifçe açılır ve solar, sıkışan deri hafifçe koyulaşır.</p>
               <h2 class="group-title">Model</h2>
               <div class="kv"><span>Kaynak</span><span class="min-w-0 break-all text-right" x-text="info.name"></span></div>
               <div class="kv"><span>Vertex sayısı</span><span class="num" x-text="info.vertexCount"></span></div>

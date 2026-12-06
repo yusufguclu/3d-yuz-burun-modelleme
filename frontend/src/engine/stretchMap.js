@@ -7,7 +7,7 @@ export const STRETCH_RANGE = 0.2   // ±%20 tam renk
 const STRETCH = new Color('#dc4a1f')
 const SQUEEZE = new Color('#2563eb')
 
-function vertexAreas(position, index, out) {
+export function vertexAreas(position, index, out) {
   out.fill(0)
   const n = index ? index.count : position.count
   const get = index ? i => index.getX(i) : i => i
