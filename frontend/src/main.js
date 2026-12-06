@@ -620,6 +620,10 @@ Alpine.data('app', () => ({
 
   newPhotos() {
     if (this.generating || this.deleting) return
+    this.returnToUpload()
+  },
+
+  returnToUpload() {
     this.exitPresentation()
     this.stopHoldBefore()
     this.closePhotoComparison()
@@ -643,14 +647,31 @@ Alpine.data('app', () => ({
     this.screen = 'upload'
   },
 
+  clearDeletedData() {
+    try { localStorage.removeItem(this.scenarioStorageKey()) } catch { /* depolama erişimi yok */ }
+    modelVertexMap = null
+    modelAnchors = null
+    this.scenarios = []
+    this.activeScenario = null
+    this.scenarioName = ''
+    this.measurementsVisible = false
+    this.photoRequest++
+    this.photoPoints = []
+    this.photoMessage = ''
+    this.exportError = ''
+    this.tab = 'tools'
+    viewer?.clearModel()
+    this.returnToUpload()
+  },
+
   async deleteData() {
-    if (!this.modelId || this.deleting) return
+    if (!this.modelId || this.deleting || this.generating || this.exporting) return
     this.deleting = true
     this.deleteError = ''
     try {
       await purge()
-      this.modelId = null
-      this.deleteNotice = 'Fotoğraflar ve model sunucudan silindi.'
+      this.clearDeletedData()
+      this.deleteNotice = 'Bu sunucudaki modeller ve fotoğraflar silindi.'
     } catch (error) {
       this.deleteError = error.message
     } finally {

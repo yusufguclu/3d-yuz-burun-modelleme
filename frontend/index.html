@@ -109,6 +109,7 @@
 
             <p x-show="videoOnly" x-cloak class="note mt-6" style="color: var(--marker)">Yalnız video ile devam edilecek: ön ve çapraz kareler videodan seçilir.</p>
             <p class="note mt-6">İyi ve eşit ışık kullanın. Nötr ifadeyle, gözlüksüz ve alın açıkken çekin; yüz kadrajın büyük kısmını kaplasın.</p>
+            <p x-show="deleteNotice" role="status" class="mt-4" style="color: var(--ok)" x-text="deleteNotice"></p>
             <p x-show="uploadError" role="alert" class="mt-4 rounded-lg p-3" style="background:#FBEDEC; color: var(--danger)" x-text="uploadError"></p>
             <div class="mt-6 flex flex-wrap items-center gap-4">
               <button type="submit" :disabled="!canGenerate" class="btn btn-primary" style="min-height: 48px; padding: 0 24px; font-size: 16px">3D modeli oluştur</button>
@@ -151,16 +152,24 @@
               </div>
             </details>
             <button type="button" class="btn" @click="newPhotos()" :disabled="generating || deleting">Yeni fotoğraflar</button>
-            <button type="button" class="btn btn-danger" @click="deleteData()" :disabled="!modelId || generating || deleting"
+            <button type="button" class="btn btn-danger" @click="$refs.deleteDialog.showModal()" :disabled="!modelId || generating || deleting || exporting"
                     x-text="deleting ? 'Siliniyor…' : 'Verileri sil'"></button>
           </div>
-          <div x-show="exporting || exportError || deleteNotice || deleteError || modelWarnings.length" class="w-full text-sm">
+          <div x-show="exporting || exportError || deleteError || modelWarnings.length" class="w-full text-sm">
             <p x-show="exporting" role="status" style="color: var(--muted)">Dosya hazırlanıyor…</p>
-            <p x-show="deleteNotice" role="status" style="color: var(--ok)" x-text="deleteNotice"></p>
             <p x-show="deleteError" role="alert" style="color: var(--danger)" x-text="deleteError"></p>
             <p x-show="exportError" role="alert" style="color: var(--danger)" x-text="exportError"></p>
             <template x-for="(warning, index) in modelWarnings" :key="index"><p style="color: #8A4B08" x-text="warning"></p></template>
           </div>
+          <dialog x-ref="deleteDialog" class="delete-dialog" aria-labelledby="delete-confirmation">
+            <form method="dialog">
+              <p id="delete-confirmation">Bu sunucudaki tüm modeller ve fotoğraflar silinecek. Geri alınamaz. Devam edilsin mi?</p>
+              <div class="mt-4 flex flex-wrap justify-end gap-2">
+                <button type="submit" class="btn" autofocus>İptal</button>
+                <button type="submit" class="btn btn-danger" @click="deleteData()">Verileri sil</button>
+              </div>
+            </form>
+          </dialog>
         </header>
 
         <!-- Sol ray: standart görünümler -->
