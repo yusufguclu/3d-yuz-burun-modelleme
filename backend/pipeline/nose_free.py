@@ -95,6 +95,10 @@ def fit(verts: np.ndarray, flame, profiles: list, landmark_views: list,
     P_pen = (LAMBDA_L * (L3 * Wd).T @ (L3 * Wd) + LAMBDA_S * np.diag(Wd ** 2)
              + LAMBDA_M * (M * Wd).T @ (M * Wd))
 
+    from . import nose_contour
+
+    use_edge = nose_contour.enabled()
+    edges = nose_contour.local_edges(flame.faces_np, idx, len(verts)) if use_edge else None
     delta = np.zeros(3 * n)
     report = {}
     for it in range(ITERS + 1):
@@ -105,6 +109,19 @@ def fit(verts: np.ndarray, flame, profiles: list, landmark_views: list,
         for obs, cam, (y0, y1) in profiles:
             pv, J = _jac_profile(cam, v[idx])
             img = obs.contour[(obs.contour[:, 1] >= y0) & (obs.contour[:, 1] <= y1) & ~obs.border]
+            if use_edge:   # siluet üçgen kenarında: satırdaki gerçek yer, türev iki köşeye
+                ok, xm, a, b, s, k = nose_contour.rows(pv, edges, img[:, 1], obs.direction)
+                ga, gb = nose_contour.grads(J, a[ok], b[ok], s[ok], k[ok])
+                sc = obs.direction * cam.mm_per_px
+                for x, xmod, aa, bb, gaa, gbb in zip(img[ok, 0], xm[ok], a[ok], b[ok], ga, gb):
+                    r = (x - xmod) * sc
+                    prof_res.append(r)
+                    row = np.zeros(3 * n)
+                    row[3 * aa:3 * aa + 3] += gaa * sc * w[aa]
+                    row[3 * bb:3 * bb + 3] += gbb * sc * w[bb]
+                    A_rows.append(np.sqrt(W_PROFILE) * row)
+                    b_rows.append(np.sqrt(W_PROFILE) * r)
+                continue
             for x, y in img:
                 near = np.flatnonzero(np.abs(pv[:, 1] - y) < row_tol_px)
                 if not len(near):
