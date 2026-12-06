@@ -25,13 +25,13 @@ Telefonla çekilmiş ön ve ±45° fotoğraflardan kişiye özgü, dokulu FLAME 
 - `src/main.js` — Alpine `app`: ekran durumu, yükleme/kronometre, araç değerleri, geçmiş, dışa aktarma.
 - `src/api.js` — arka uç istemcisi (`check`, `reconstruct`, `purge`, `outputPath`). Mock modu `?mock`.
 - `src/config.js` — `MOCK_API`.
-- `src/engine/scene.js` — `Viewer`: sahne, ışık, kamera, `loadGLB`, `loadPlaceholder`, `setView(name)`, `setLayout('split'|'curtain'|'single')`, `setCurtainPosition(fraction)`, `comparisonPasses()`, `setFraming(target, radius, view?, animate?)`, `setDifferenceMap(enabled)`, `setPhotoComparison(stage, calibration)`, `setPhotoWireframe(enabled)`, `clearPhotoComparison()`, `renderNextFrame()`, `info()`. `model` = sonrası, `beforeModel` = öncesi (asla deforme edilmez); `headMesh` ve `beforeHeadMesh` ana mesh'ler.
+- `src/engine/scene.js` — `Viewer`: sahne, ışık, kamera, `loadGLB`, `loadPlaceholder`, `clearModel()`, `setView(name)`, `setLayout('split'|'curtain'|'single')`, `setCurtainPosition(fraction)`, `comparisonPasses()`, `setFraming(target, radius, view?, animate?)`, `setDifferenceMap(enabled)`, `setPhotoComparison(stage, calibration)`, `setPhotoWireframe(enabled)`, `clearPhotoComparison()`, `renderNextFrame()`, `info()`. `model` = sonrası, `beforeModel` = öncesi (asla deforme edilmez); `headMesh` ve `beforeHeadMesh` ana mesh'ler.
 - `src/engine/photoCamera.js` — OpenCV kalibrasyonundan Three.js kamerası ve fotoğraf üzerinde 2B çapa izdüşümleri.
 - `src/engine/differenceMap.js` — sonraki yüzey için orijinal normale izdüşürülen işaretli fark, ±4 mm.
 - `src/engine/measurements.js` — `ModelMeasurements.read()`, en yakın çapa köşelerinden öncesi/sonrası ölçümleri. `src/engine/measurementGuides.js` çizgileri, `src/measurementLabels.js` panel başına etiketleri çizer.
 - `src/engine/vertexPicker.js` — `VertexPicker`, karşılaştırma düzenine göre kafa mesh'inde köşe seçimi ve çapa ataması. `Viewer.onComparisonPass(pass)` ile çapa işaretleri yalnız Öncesi görünümünde çizilir. `src/pickerLabels.js` bunların HTML etiketlerini çizer.
-- `src/modelExport.js` — GLB, OBJ, PNG ve değişiklik JSON'u dışa aktarma.
-- `src/pafta.js` — bağımsız sahnede altı görünüm çifti, A4 yatay PNG/PDF pafta.
+- `src/modelExport.js` — GLB, OBJ/MTL/doku ZIP’i (`exportObjZip(model)`) ve değişiklik JSON’u dışa aktarma.
+- `src/pafta.js` — bağımsız sahnede altı görünüm çifti, A4 yatay PNG/PDF pafta. `createPafta({ modelLabel, … })` üst bardaki model etiketini kullanır.
 - `src/engine/noseTools.js` — `NoseDeformer(mesh, toolsConfig, vertexMap?, noseMask?, modelAnchors?, flameAnchors?)`: `apply(values)` (her seferinde orijinalden hesaplar), `reset()`, `getChanges()`, `verify()` (ölçüm ve korunan noktaların yanında `max_dönüş`, `ters_dönen`).
 - `vite.config.js` — `publicDir: '../assets'`; `/api` ve `/outputs` → `VITE_API_TARGET` (varsayılan `http://127.0.0.1:8000`). `server.host` yalnız `VITE_HOST=1` ise açık.
 - `../assets/` (ortak, repo kökünde):

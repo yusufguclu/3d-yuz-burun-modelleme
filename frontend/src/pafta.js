@@ -95,7 +95,7 @@ function drawMeasurements(ctx, x, y, width, height, values) {
   }
 }
 
-export function createPafta({ modelId, before, after, target, changes, measurements, scenario = null, date = new Date() }) {
+export function createPafta({ modelLabel, before, after, target, changes, measurements, scenario = null, date = new Date() }) {
   const canvas = document.createElement('canvas')
   canvas.width = WIDTH
   canvas.height = HEIGHT
@@ -104,7 +104,6 @@ export function createPafta({ modelId, before, after, target, changes, measureme
   ctx.fillRect(0, 0, WIDTH, HEIGHT)
   const dateLabel = new Intl.DateTimeFormat('tr-TR', { dateStyle: 'long', timeZone: 'Europe/Istanbul' }).format(date)
   text(ctx, '3D Burun Simülasyonu', MARGIN, 112, { size: 69, weight: 700 })
-  const modelLabel = modelId ? `Model: ${modelId}` : 'FLAME şablonu'
   text(ctx, `${modelLabel}  ·  ${dateLabel}`, WIDTH - MARGIN, 113,
     { size: 32, color: SECONDARY, align: 'right', maxWidth: 1230 })
   drawFrames(ctx, before, after, target)

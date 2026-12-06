@@ -7,7 +7,7 @@ import { NoseDeformer } from './engine/noseTools.js'
 import { enableRelight, setRelight, setSkinStretch, syncBeforeNormals, updateSkinStretch } from './engine/skinRelight.js'
 import { STRETCH_RANGE } from './engine/stretchMap.js'
 import { VertexPicker } from './engine/vertexPicker.js'
-import { downloadFile, downloadJson, exportGlb, exportObj, exportTexture, makeChangesDocument } from './modelExport.js'
+import { downloadFile, downloadJson, exportGlb, exportObjZip, makeChangesDocument } from './modelExport.js'
 import { renderPickerLabels } from './pickerLabels.js'
 import { MEASUREMENTS, ModelMeasurements } from './engine/measurements.js'
 import { MeasurementGuides } from './engine/measurementGuides.js'
@@ -22,7 +22,6 @@ let modelMeasurements
 let measurementGuides
 let pickPointer
 let curtainDrag
-let staticVertexMap = null
 let modelVertexMap = null
 let modelAnchors = null
 let flameAnchors = null
@@ -156,11 +155,15 @@ function summarizeReconstruction(result) {
     const skipped = profiles.filter(item => item.skip).length
     if (skipped) rows.push({ label: 'Atlanan görünüm', value: String(skipped), note: 'Kadraj dışı ya da hizalaması zayıf görünümler burun ayarına katılmadı.' })
   }
-  const scale = metrics.fit?.scale ?? metrics.scale
-  const factor = typeof scale === 'number' ? scale : scale?.scale
-  if (Number.isFinite(factor)) {
-    const source = typeof scale === 'object' ? [scale.source, scale.method, scale.by].find(value => typeof value === 'string') : null
-    rows.push({ label: 'Ölçek', value: (source ? source + ' · ' : '') + '×' + factor.toFixed(3).replace('.', ',') })
+  const scale = metrics.scale ?? metrics.fit?.scale
+  if (scale && typeof scale.applied === 'boolean') {
+    const method = scale.mode === 'iris' ? 'İris ölçümüyle' : scale.mode === 'flame' ? 'FLAME ölçeğiyle' : 'Uygulandı'
+    const factor = Number.isFinite(scale.scale) ? ' ×' + formatMeasurement(scale.scale, '', false, 2) : ''
+    rows.push({
+      label: 'Ölçek',
+      value: scale.applied ? method + factor : 'Uygulanmadı',
+      note: typeof scale.warning === 'string' ? scale.warning : '',
+    })
   }
   return { rows, videoFrames }
 }
@@ -225,7 +228,7 @@ Alpine.data('app', () => ({
   modelId: null,
   geometrySource: null,
   exportModelId: '',
-  paftaModelId: null,
+  modelCreatedAt: null,
   exporting: false,
   exportError: '',
   deleting: false,
@@ -348,8 +351,11 @@ Alpine.data('app', () => ({
       .map(tool => ({ id: tool.id, name: tool.name, text: this.formatNoseValue(tool) }))
   },
   get modelLabel() {
-    if (this.paftaModelId) return 'Model: ' + this.paftaModelId
-    if (this.info.name && this.info.name !== 'model' && this.info.name !== 'flame_base' && this.info.name !== 'placeholder') return this.info.name
+    if (this.modelCreatedAt !== null) {
+      return 'Model · ' + new Intl.DateTimeFormat('tr-TR', {
+        hour: '2-digit', minute: '2-digit', timeZone: 'Europe/Istanbul',
+      }).format(this.modelCreatedAt)
+    }
     return this.info.name === 'placeholder' ? 'Geçici kafa' : 'FLAME şablonu'
   },
   get nextScenarioLetter() { return 'ABC'[this.scenarios.length] ?? '' },
@@ -457,7 +463,15 @@ Alpine.data('app', () => ({
     this.uploadWarnings = []
     const known = new Set([...this.photos, this.video].filter(Boolean).map(entry => `${entry.file.name}:${entry.file.size}`))
     const incoming = Array.from(fileList, (file, index) => ({ file, video: videoExtensions.test(file.name), index }))
-      .filter(({ file }) => !known.has(`${file.name}:${file.size}`))
+      .filter(({ file, video }) => {
+        const key = `${file.name}:${file.size}`
+        if (known.has(key)) {
+          if (!video) this.uploadWarnings.push({ name: file.name, message: 'Bu fotoğraf zaten eklendi' })
+          return false
+        }
+        if (!video) known.add(key)
+        return true
+      })
     try {
       const results = await Promise.allSettled(incoming.map(async ({ file, video, index }) => {
         if (!video && !photoExtensions.test(file.name)) throw new Error('Desteklenen bir fotoğraf veya video seçin.')
@@ -553,6 +567,7 @@ Alpine.data('app', () => ({
         },
         onUploaded: () => { this.progressLabel = 'Yüz şekli ve doku hesaplanıyor' },
       })
+      const receivedAt = Date.now()
       buildAbort = null
       sentFiles = template ? [] : entries.map(entry => ({ file: entry.file, preview: entry.preview ?? null }))
       this.progressLabel = 'Model ve ölçümler yükleniyor'
@@ -597,12 +612,13 @@ Alpine.data('app', () => ({
       if (result?.model_json_url && !metadata) this.modelWarnings.push('Model ölçümleri okunamadı. Varsayılan çapalar kullanılabilir.')
       this.modelId = result?.model_id ?? null
       this.geometrySource = result?.geometry_source ?? metadata?.geometry_source ?? null
-      this.reconstruction = summarizeReconstruction(result ?? metadata)
+      this.reconstruction = summarizeReconstruction({ ...metadata, ...result, metrics: { ...metadata?.metrics, ...result?.metrics } })
       if (this.geometrySource && this.geometrySource !== 'fit') {
         this.modelWarnings.push('Bu modelin şekli ortalama şablondan geliyor; kişiye özel yüz oturtma çalışmadı. Doku kişiye ait, burun şekli değil.')
       }
       this.exportModelId = result?.model_id ?? viewer.model.name ?? 'model'
-      this.paftaModelId = MOCK_API || template ? null : this.modelId
+      const createdAt = [result?.created_at, metadata?.created_at].map(value => Date.parse(value)).find(Number.isFinite)
+      this.modelCreatedAt = template ? null : createdAt ?? receivedAt
       this.loadScenarios()
     } catch (error) {
       this.stopBuildTimer()
@@ -620,6 +636,10 @@ Alpine.data('app', () => ({
 
   newPhotos() {
     if (this.generating || this.deleting) return
+    this.returnToUpload()
+  },
+
+  returnToUpload() {
     this.exitPresentation()
     this.stopHoldBefore()
     this.closePhotoComparison()
@@ -637,20 +657,37 @@ Alpine.data('app', () => ({
     this.geometrySource = null
     this.reconstruction = null
     this.exportModelId = ''
-    this.paftaModelId = null
+    this.modelCreatedAt = null
     this.deleteNotice = ''
     this.deleteError = ''
     this.screen = 'upload'
   },
 
+  clearDeletedData() {
+    try { localStorage.removeItem(this.scenarioStorageKey()) } catch { /* depolama erişimi yok */ }
+    modelVertexMap = null
+    modelAnchors = null
+    this.scenarios = []
+    this.activeScenario = null
+    this.scenarioName = ''
+    this.measurementsVisible = false
+    this.photoRequest++
+    this.photoPoints = []
+    this.photoMessage = ''
+    this.exportError = ''
+    this.tab = 'tools'
+    viewer?.clearModel()
+    this.returnToUpload()
+  },
+
   async deleteData() {
-    if (!this.modelId || this.deleting) return
+    if (!this.modelId || this.deleting || this.generating || this.exporting) return
     this.deleting = true
     this.deleteError = ''
     try {
       await purge()
-      this.modelId = null
-      this.deleteNotice = 'Fotoğraflar ve model sunucudan silindi.'
+      this.clearDeletedData()
+      this.deleteNotice = 'Bu sunucudaki modeller ve fotoğraflar silindi.'
     } catch (error) {
       this.deleteError = error.message
     } finally {
@@ -660,18 +697,12 @@ Alpine.data('app', () => ({
 
   async loadNoseConfig() {
     try {
-      const [response, map, mask, anchors] = await Promise.all([
+      const [response, mask, anchors] = await Promise.all([
         fetch('/nose_tools.json'),
-        loadOptionalJson('/vertex_map.json'),
         loadOptionalJson('/nose_mask.json'),
         loadOptionalJson('/flame_anchors.json'),
       ])
       flameAnchors = { ...(anchors ?? {}), anchors: { ...EXTRA_FLAME_ANCHORS, ...(anchors?.anchors ?? {}) } }
-      if (isVertexMap(map)) {
-        staticVertexMap = map
-      } else if (map !== null) {
-        console.warn('vertex_map.json geçersiz, vertex kimlikleri birebir kullanılacak.')
-      }
       // assets/nose_mask.json köşeleri `vertices` alanında tutar; eski biçim `vertex_ids`.
       const maskIds = mask?.vertex_ids ?? mask?.vertices
       if (Array.isArray(maskIds) && Array.isArray(mask.weights) &&
@@ -705,7 +736,7 @@ Alpine.data('app', () => ({
     // UV'li GLB'ler her köşenin FLAME numarasını _FLAME_INDEX özniteliğinde taşır (assets/README.md).
     const flameIndex = head?.geometry.getAttribute('_flame_index')
     const embeddedMap = flameIndex ? Array.from(flameIndex.array, Math.round) : null
-    const vertexMap = modelVertexMap ?? (isVertexMap(embeddedMap) ? embeddedMap : null) ?? staticVertexMap
+    const vertexMap = modelVertexMap ?? (isVertexMap(embeddedMap) ? embeddedMap : null)
     const map = head && vertexMap?.length === head.geometry.getAttribute('position').count ? vertexMap : null
     viewer.noseDeformer = this.noseConfig && head
       ? new NoseDeformer(head, Alpine.raw(this.noseConfig), map, noseMask, modelAnchors, flameAnchors)
@@ -1161,7 +1192,7 @@ Alpine.data('app', () => ({
   async exportModel(format) {
     if (this.exporting || this.generating || !viewer?.model) return
     const id = this.exportModelId || 'model'
-    const filename = String(id).replace(/[^\p{L}\p{N}_.-]/gu, '-')
+    const filename = String(this.modelId ? 'model' : id).replace(/[^\p{L}\p{N}_.-]/gu, '-')
     this.exporting = true
     this.exportError = ''
     try {
@@ -1174,17 +1205,15 @@ Alpine.data('app', () => ({
         this.refreshMeasurements()
         const extension = format === 'sheet-pdf' ? 'pdf' : 'png'
         const sheet = createPafta({
-          modelId: this.paftaModelId, before: viewer.beforeModel, after: viewer.model, target: this.framingTarget('face'),
+          modelLabel: this.modelLabel, before: viewer.beforeModel, after: viewer.model, target: this.framingTarget('face'),
           changes: viewer.noseDeformer?.getChanges() ?? {}, measurements: Alpine.raw(this.measurementValues),
           scenario: this.activeScenarioLabel || null,
         })
         const file = await encodePafta(sheet, extension)
         downloadFile(`${filename}-pafta.${extension}`, file, file.type)
       } else if (format === 'obj') {
-        const obj = await exportObj(viewer.model)
-        const png = await exportTexture(viewer.headMesh)
-        downloadFile(`${filename}-duzenlenmis.obj`, obj, 'text/plain')
-        if (png) downloadFile(`${filename}-texture.png`, png, 'image/png')
+        const zip = await exportObjZip(viewer.model)
+        downloadFile(`${filename}-duzenlenmis.zip`, zip, 'application/zip')
       } else {
         const original = format === 'original'
         const glb = await exportGlb(original ? viewer.beforeModel : viewer.model)
@@ -1212,9 +1241,10 @@ Alpine.data('app', () => ({
       this.geometrySource = null
       this.buildSeconds = null
       this.stageTimes = null
+      this.modelId = null
       this.info = { ...viewer.info(), name: file.name }
       this.exportModelId = file.name.replace(/\.[^.]+$/, '')
-      this.paftaModelId = null
+      this.modelCreatedAt = Date.now()
       this.loadScenarios()
       this.currentView = 'front'
       this.status = `${file.name} yüklendi`
