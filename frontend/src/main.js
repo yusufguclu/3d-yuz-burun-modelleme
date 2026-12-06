@@ -22,7 +22,6 @@ let modelMeasurements
 let measurementGuides
 let pickPointer
 let curtainDrag
-let staticVertexMap = null
 let modelVertexMap = null
 let modelAnchors = null
 let flameAnchors = null
@@ -698,18 +697,12 @@ Alpine.data('app', () => ({
 
   async loadNoseConfig() {
     try {
-      const [response, map, mask, anchors] = await Promise.all([
+      const [response, mask, anchors] = await Promise.all([
         fetch('/nose_tools.json'),
-        loadOptionalJson('/vertex_map.json'),
         loadOptionalJson('/nose_mask.json'),
         loadOptionalJson('/flame_anchors.json'),
       ])
       flameAnchors = { ...(anchors ?? {}), anchors: { ...EXTRA_FLAME_ANCHORS, ...(anchors?.anchors ?? {}) } }
-      if (isVertexMap(map)) {
-        staticVertexMap = map
-      } else if (map !== null) {
-        console.warn('vertex_map.json geçersiz, vertex kimlikleri birebir kullanılacak.')
-      }
       // assets/nose_mask.json köşeleri `vertices` alanında tutar; eski biçim `vertex_ids`.
       const maskIds = mask?.vertex_ids ?? mask?.vertices
       if (Array.isArray(maskIds) && Array.isArray(mask.weights) &&
@@ -743,7 +736,7 @@ Alpine.data('app', () => ({
     // UV'li GLB'ler her köşenin FLAME numarasını _FLAME_INDEX özniteliğinde taşır (assets/README.md).
     const flameIndex = head?.geometry.getAttribute('_flame_index')
     const embeddedMap = flameIndex ? Array.from(flameIndex.array, Math.round) : null
-    const vertexMap = modelVertexMap ?? (isVertexMap(embeddedMap) ? embeddedMap : null) ?? staticVertexMap
+    const vertexMap = modelVertexMap ?? (isVertexMap(embeddedMap) ? embeddedMap : null)
     const map = head && vertexMap?.length === head.geometry.getAttribute('position').count ? vertexMap : null
     viewer.noseDeformer = this.noseConfig && head
       ? new NoseDeformer(head, Alpine.raw(this.noseConfig), map, noseMask, modelAnchors, flameAnchors)
