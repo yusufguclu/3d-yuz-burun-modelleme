@@ -52,7 +52,7 @@ Korunan noktalar: glabella ve labrale_superius hiçbir araçta 0.1 mm'den fazla 
 ## Arka uç API (göreli adresler)
 | Uç | Girdi | Çıktı |
 |---|---|---|
-| POST /api/check | tek dosya (`file`) | `{slot, yaw, warnings}` |
+| POST /api/check | tek dosya (`file`) | `{slot, yaw, warnings, face_found, preview?}` — `preview`: fotoğrafın EXIF'i düzeltilmiş JPEG kopyası (data URL, uzun kenar ≤ 1280). Tarayıcı açamazsa (Chrome/Edge'de HEIC) küçük resim ve fotoğraf karşılaştırması bunu kullanır |
 | POST /api/reconstruct | `files` (herhangi sıra), ops. `manual_slots` JSON | `{model_id, model_url, model_json_url?, stage_times, warnings, anchors?}` |
 | GET /outputs/{id}/… | — | model.glb, model.obj + .mtl + texture.png, model.json |
 | POST /api/purge | — | tüm yüklenen/üretilen veriyi siler |
@@ -61,7 +61,10 @@ Korunan noktalar: glabella ve labrale_superius hiçbir araçta 0.1 mm'den fazla 
 `model.json` içindeki `cameras.<yuva>` kaydı `{R, t, f, cx, cy, width, height, reproj_error_px}` alanlarını içerir. Yuvalar `front`, `left_45`, `right_45` ve varsa `right_90`, `left_90` olur. Model koordinatları GLB'deki FLAME metre koordinatlarıdır. OpenCV uzayı `Xc = R·X + t` (3×3 `R`, üç bileşenli `t`), +X sağ, +Y aşağı, +Z ileri. Sol üst başlangıçlı piksel izdüşümü `u = f·Xc.x/Xc.z + cx`, `v = f·Xc.y/Xc.z + cy`. `width` ve `height`, EXIF yönü düzeltilmiş ve küçültülmüş fotoğrafın piksel boyutlarıdır. `reproj_error_px` ortalama yeniden izdüşüm hatasıdır.
 
 ## Kronometre (F18, hız bonusu)
-İlk dosya bırakıldığında başlar, model ekranda ilk kez çizildikten sonra (`renderNextFrame`) durur. Editörde kalıcı rozet.
+"3D modeli oluştur"a basınca başlar (fotoğraf kontrolü sayılmaz), model ekranda ilk kez çizildikten sonra (`renderNextFrame`) durur. Üretim sırasında yükleme ekranında canlı sayaç; editör üst barında kalıcı "Model X sn'de hazır" rozeti; Teknik sekmesinde "Süreler" (düğmeden ekrana + arka ucun `stage_times` aşamaları). "Şablonla dene" sayılmaz.
+
+## Üretim akışı
+`reconstruct(files, manualSlots, { signal, onUploadProgress, onUploaded, timeoutMs })` XMLHttpRequest ile gönderir: etiketler "Dosyalar gönderiliyor (%N)" → "Yüz şekli ve doku hesaplanıyor" → "Model ve ölçümler yükleniyor" → "Model ekrana çiziliyor". İptal düğmesi isteği keser (sunucudaki iş sürer); `RECONSTRUCT_TIMEOUT_MS` (5 dk) sonunda zaman aşımı mesajı. Video sınırı 600 MB (arka uçla aynı).
 
 ## Kamera (F7)
 Otomatik kamera varsayılan olarak açık ve yalnız araç değişiminde referans görünümüne döner. Aynı araçta elle ayarlanan açı ve Yüz/Burun seçimi korunur. Referans düğmeleri otomatik kamera kapalıyken de çalışır.

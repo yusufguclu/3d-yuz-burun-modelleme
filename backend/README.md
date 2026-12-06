@@ -56,7 +56,7 @@ Yuva kimlikleri: `front`, `right_45`, `left_45`, `right_90`, `left_90`, `video`.
 | Uç | Girdi (multipart) | Çıktı |
 | --- | --- | --- |
 | `GET /api/health` | — | sürüm, güvenli mod, landmarker/şablon/dist durumu, yuva listesi |
-| `POST /api/check` | `file`, isteğe bağlı `slot` (kullanıcının koyduğu yuva) | `slot` (= `slot_guess`), `yaw`/`pitch`/`roll`, `width`/`height`, `face_found`, `blocking`, `error`, `warnings[]`, `warning_details[]`, `metrics`, `video`, `timings_ms` |
+| `POST /api/check` | `file`, isteğe bağlı `slot` (kullanıcının koyduğu yuva) | `slot` (= `slot_guess`), `yaw`/`pitch`/`roll`, `width`/`height`, `face_found`, `blocking`, `error`, `warnings[]`, `warning_details[]`, `metrics`, `video`, `timings_ms`, `preview` (yalnız fotoğraf: EXIF'i düzeltilmiş JPEG data URL, uzun kenar ≤ 1280; Chrome/Edge HEIC açamadığı için ön yüz bunu gösterir) |
 | `POST /api/reconstruct` | `files` (birden çok, herhangi sırada), isteğe bağlı `manual_slots` (JSON nesne, anahtar = dosya sırası: `{"0": "front", "2": "left_45"}`; eski `slots` liste biçimi de olur), `safe_mode` | `model_id`, `model_url`, `model_json_url`, `geometry_source` (`fit`/`template`/`placeholder`), `stage_times` (saniye: check, landmarks, geometry, texture, export, total), `stage_times_ms`, `total_ms`, `warnings[]`, `warning_details[]`, `views[]`, `anchors`, `cameras`, `metrics` |
 | `GET /outputs/{id}/model.glb`, `model.json` | — | Üretilen dosyalar. Klasör listelenmez |
 | `POST /api/purge` | — | `outputs/` ve `workspace/uploads/` içindeki her şeyi siler |

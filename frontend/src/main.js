@@ -79,8 +79,32 @@ const mobileViewport = window.matchMedia('(width < 768px)')
 const debugPicker = new URLSearchParams(window.location.search).get('debug') === 'picker'
 const photoExtensions = /\.(jpg|jpeg|png|heic|heif|webp)$/i
 const videoExtensions = /\.(mp4|mov)$/i
+// Arka ucun dosya başına sınırıyla aynı (BURUN_MAX_UPLOAD_MB, varsayılan 600).
+const MAX_VIDEO_MB = 600
+// Sunucunun aşama süreleri (stage_times, saniye): Teknik sekmesinde gösterilir.
+const STAGE_LABELS = [
+  ['check', 'Yükleme ve kontrol'],
+  ['landmarks', 'Yüz noktaları'],
+  ['geometry', 'Yüz şekli'],
+  ['texture', 'Doku'],
+  ['export', 'Model dosyası'],
+  ['total', 'Sunucu toplamı'],
+]
 // Modeli oluştururken sunucuya giden dosyalar, sırasıyla (kameraların view_index'i bu sıraya bakar).
+// { file, preview }: preview, tarayıcının açamadığı (HEIC) fotoğraf için arka ucun JPEG kopyasıdır.
 let sentFiles = []
+// Kronometre: "3D modeli oluştur"a basınca başlar, model ekranda ilk kez çizilince durur.
+let buildTimer = null
+let buildStart = 0
+let buildAbort = null
+
+function formatSeconds(seconds) {
+  return seconds.toFixed(1).replace('.', ',') + ' sn'
+}
+
+async function decodeBitmap(source) {
+  return createImageBitmap(source, { imageOrientation: 'from-image' })
+}
 
 // model.json'daki kameraları { anahtar: kamera } biçimine getirir. Arka uç liste döner (view_index, slot,
 // kind); eski biçim yuva adıyla anahtarlı nesnedir. Video kareleri fotoğraf karşılaştırmasına alınmaz.
@@ -140,7 +164,8 @@ function warningsList(warnings) {
   return Array.isArray(warnings) ? warnings.filter(warning => typeof warning === 'string' && warning) : []
 }
 
-async function makePreview(file, video) {
+// fallbackUrl: arka ucun JPEG önizlemesi (data URL). Chrome/Edge HEIC açamaz; o zaman bu gösterilir.
+async function makePreview(file, video, fallbackUrl = null) {
   if (video) return { url: null, warning: null }
   const url = URL.createObjectURL(file)
   const image = new Image()
@@ -152,7 +177,7 @@ async function makePreview(file, video) {
     return { url, warning }
   } catch {
     URL.revokeObjectURL(url)
-    return { url: null, warning: null }
+    return { url: fallbackUrl, warning: null }
   }
 }
 
@@ -184,7 +209,11 @@ Alpine.data('app', () => ({
   uploadWarnings: [],
   uploadError: '',
   generating: false,
+  cancelling: false,
   progressLabel: '',
+  elapsedSeconds: 0,
+  buildSeconds: null,
+  stageTimes: null,
   lightMode: 'studio',
   reconstruction: null,
   modelWarnings: [],
@@ -274,6 +303,13 @@ Alpine.data('app', () => ({
     if (!this.hasUsableFront) return 'Ön fotoğrafta yüz bulunamadı; yüzün net göründüğü bir ön fotoğraf ekleyin.'
     const missing = ANGLES.filter(angle => angle.core && !this.photos.some(photo => photo.slot === angle.id))
     return missing.length ? `${missing.map(angle => angle.label).join(' ve ')} fotoğrafı da eklenirse burun daha doğru çıkar.` : ''
+  },
+  get elapsedText() { return formatSeconds(this.elapsedSeconds) },
+  get buildSecondsText() { return this.buildSeconds === null ? '' : formatSeconds(this.buildSeconds) },
+  get stageTimeRows() {
+    const times = this.stageTimes ?? {}
+    return STAGE_LABELS.filter(([id]) => Number.isFinite(times[id]))
+      .map(([id, label]) => ({ id, label, text: formatSeconds(times[id]) }))
   },
   get photoViews() { return Object.entries(this.photoCameras).map(([id, camera]) => ({ id, label: camera._label })) },
   get viewLabel() { return VIEWS[this.currentView]?.label ?? '' },
@@ -418,14 +454,15 @@ Alpine.data('app', () => ({
     try {
       const results = await Promise.allSettled(incoming.map(async ({ file, video, index }) => {
         if (!video && !photoExtensions.test(file.name)) throw new Error('Desteklenen bir fotoğraf veya video seçin.')
-        if (video && file.size > 30_000_000) throw new Error('Video 30 MB’tan büyük. Daha küçük bir video seçin.')
+        if (video && file.size > MAX_VIDEO_MB * 1024 * 1024) throw new Error(`Video ${MAX_VIDEO_MB} MB’tan büyük. Daha kısa bir video seçin.`)
         const guess = await check(file, this.photos.length + index)
-        const { url, warning } = await makePreview(file, video)
+        const preview = typeof guess.preview === 'string' && guess.preview.startsWith('data:image/') ? guess.preview : null
+        const { url, warning } = await makePreview(file, video, preview)
         const warnings = warningsList(guess.warnings)
         if (warning) warnings.push(warning)
         const guessedSlot = ANGLE_IDS.includes(guess.slot) ? guess.slot : null
         const faceFound = guess.face_found !== false
-        return { id: this.nextUploadId++, file, video, url, warnings, guessedSlot, slot: guessedSlot ?? '', faceFound }
+        return { id: this.nextUploadId++, file, preview, video, url, warnings, guessedSlot, slot: guessedSlot ?? '', faceFound }
       }))
       for (const [index, result] of results.entries()) {
         if (result.status === 'rejected') {
@@ -464,19 +501,53 @@ Alpine.data('app', () => ({
     event.target.value = ''
   },
 
+  startBuildTimer() {
+    this.stopBuildTimer()
+    buildStart = performance.now()
+    this.elapsedSeconds = 0
+    buildTimer = setInterval(() => { this.elapsedSeconds = (performance.now() - buildStart) / 1000 }, 100)
+  },
+
+  stopBuildTimer() {
+    if (buildTimer) clearInterval(buildTimer)
+    buildTimer = null
+    return (performance.now() - buildStart) / 1000
+  },
+
+  cancelGenerate() {
+    if (!this.generating || !buildAbort) return
+    this.cancelling = true
+    buildAbort.abort()
+  },
+
   async generate(template = false) {
     if (this.generating || this.checking || (!template && !this.canGenerate)) return
     this.generating = true
+    this.cancelling = false
     this.uploadError = ''
     this.progressLabel = '3D model oluşturuluyor'
+    this.elapsedSeconds = 0
+    // Kronometre yalnız gerçek model için: düğmeye basınca başlar, model ekranda çizilince durur.
+    if (!template) this.startBuildTimer()
+    const abort = template ? null : new AbortController()
+    buildAbort = abort
     try {
       this.ensureViewer()
       // Fotoğraflar önce, video en sonda. Yalnız açısı elle değiştirilen fotoğraflar manual_slots'a girer.
-      const files = [...this.photos.map(photo => photo.file), ...(this.video ? [this.video.file] : [])]
+      const entries = [...this.photos, ...(this.video ? [this.video] : [])]
+      const files = entries.map(entry => entry.file)
       const changed = this.photos.map((photo, index) => [index, photo]).filter(([, photo]) => photo.slot !== photo.guessedSlot)
       const manualSlots = changed.length ? Object.fromEntries(changed.map(([index, photo]) => [index, photo.slot])) : undefined
-      const result = template ? null : await reconstruct(files, manualSlots)
-      sentFiles = template ? [] : files
+      if (!template) this.progressLabel = 'Dosyalar gönderiliyor'
+      const result = template ? null : await reconstruct(files, manualSlots, {
+        signal: abort.signal,
+        onUploadProgress: fraction => {
+          if (fraction < 1) this.progressLabel = `Dosyalar gönderiliyor (%${Math.round(fraction * 100)})`
+        },
+        onUploaded: () => { this.progressLabel = 'Yüz şekli ve doku hesaplanıyor' },
+      })
+      buildAbort = null
+      sentFiles = template ? [] : entries.map(entry => ({ file: entry.file, preview: entry.preview ?? null }))
       this.progressLabel = 'Model ve ölçümler yükleniyor'
       modelVertexMap = null
       const metadataUrl = result && !MOCK_API
@@ -504,9 +575,17 @@ Alpine.data('app', () => ({
       }
       this.photoSlot = ''
       this.photoCameras = normalizeCameras(metadata?.cameras ?? result?.cameras)
+      this.progressLabel = 'Model ekrana çiziliyor'
       this.screen = 'editor'
       await this.$nextTick()
       await viewer.renderNextFrame()
+      if (template) {
+        this.buildSeconds = null
+        this.stageTimes = null
+      } else {
+        this.buildSeconds = this.stopBuildTimer()
+        this.stageTimes = result?.stage_times && typeof result.stage_times === 'object' ? result.stage_times : null
+      }
       this.modelWarnings = warningsList(result?.warnings)
       if (result?.model_json_url && !metadata) this.modelWarnings.push('Model ölçümleri okunamadı. Varsayılan çapalar kullanılabilir.')
       this.modelId = result?.model_id ?? null
@@ -519,10 +598,16 @@ Alpine.data('app', () => ({
       this.paftaModelId = MOCK_API || template ? null : this.modelId
       this.loadScenarios()
     } catch (error) {
+      this.stopBuildTimer()
       this.screen = 'upload'
-      this.uploadError = error.message || '3D model oluşturulamadı. Lütfen tekrar deneyin.'
+      // İptal sunucudaki işi durdurmaz: sunucu başladığı modeli bitirene kadar yeni istek bekler.
+      this.uploadError = error?.name === 'AbortError'
+        ? 'Model oluşturma iptal edildi. Sunucu başladığı işi bitirene kadar bir sonraki deneme biraz gecikebilir.'
+        : error.message || '3D model oluşturulamadı. Lütfen tekrar deneyin.'
     } finally {
+      if (buildAbort === abort) buildAbort = null
       this.generating = false
+      this.cancelling = false
     }
   },
 
@@ -536,6 +621,8 @@ Alpine.data('app', () => ({
     for (const photo of [...this.photos]) this.removePhoto(photo)
     this.video = null
     sentFiles = []
+    this.buildSeconds = null
+    this.stageTimes = null
     this.uploadWarnings = []
     this.uploadError = ''
     this.modelWarnings = []
@@ -884,9 +971,13 @@ Alpine.data('app', () => ({
     canvas.height = 0
     let bitmap
     try {
-      const file = Number.isInteger(camera.view_index) ? sentFiles[camera.view_index]
-        : this.photos.find(photo => photo.slot === slot)?.file
-      bitmap = await createImageBitmap(file, { imageOrientation: 'from-image' })
+      const source = Number.isInteger(camera.view_index) ? sentFiles[camera.view_index]
+        : this.photos.find(photo => photo.slot === slot)
+      // Tarayıcı fotoğrafı açamazsa (Chrome/Edge'de HEIC) arka ucun JPEG kopyası kullanılır.
+      bitmap = await decodeBitmap(source.file).catch(async error => {
+        if (!source.preview) throw error
+        return decodeBitmap(await (await fetch(source.preview)).blob())
+      })
       if (request !== this.photoRequest) return
       canvas.width = camera.width
       canvas.height = camera.height
@@ -1068,6 +1159,8 @@ Alpine.data('app', () => ({
       this.photoCameras = {}
       this.reconstruction = null
       this.geometrySource = null
+      this.buildSeconds = null
+      this.stageTimes = null
       this.info = { ...viewer.info(), name: file.name }
       this.exportModelId = file.name.replace(/\.[^.]+$/, '')
       this.paftaModelId = null

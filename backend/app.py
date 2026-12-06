@@ -63,6 +63,26 @@ def _texts(warnings: list) -> list[str]:
     return [w["message"] if isinstance(w, dict) else str(w) for w in warnings or []]
 
 
+PREVIEW_MAX_SIDE = 1280  # ön yüzün küçük resmi ve fotoğraf karşılaştırması için yeterli
+
+
+def _preview_data_url(rgb) -> str | None:
+    """EXIF'i düzeltilmiş görüntünün JPEG kopyası (data URL). Chrome/Edge HEIC açamadığı için ön yüz bunu kullanır."""
+    import base64
+    from io import BytesIO
+
+    from PIL import Image
+
+    try:
+        small, _ = io.resize_max_side(rgb, PREVIEW_MAX_SIDE)
+        buf = BytesIO()
+        Image.fromarray(small).save(buf, format="JPEG", quality=82)
+        return "data:image/jpeg;base64," + base64.b64encode(buf.getvalue()).decode("ascii")
+    except Exception:
+        log.warning("önizleme üretilemedi", exc_info=True)
+        return None
+
+
 def _client_shape(d: dict) -> dict:
     """warnings → düz metin; ayrıntı warning_details'a."""
     if "warnings" in d:
@@ -264,6 +284,7 @@ def check(file: UploadFile = File(...), slot: str | None = Form(None)):
             res = qc.analyze_image(rgb, slot_hint=slot)
             res.pop("_face", None)
             res["f35"] = io.read_f35(view.path)
+            res["preview"] = _preview_data_url(rgb)
             video = None
         else:
             t_dec = time.perf_counter()
