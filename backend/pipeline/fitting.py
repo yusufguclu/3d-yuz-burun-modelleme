@@ -366,7 +366,7 @@ _LID_W = None
 
 
 def _lid_weights(template: np.ndarray, nose_vertices=None, nose_weights=None) -> np.ndarray:
-    """Göz çevresi ağırlığı (şablonda): küre merkezine 17 mm'ye kadar 1, 27 mm'de 0; küreler ve burun hariç."""
+    """Göz çevresi ağırlığı (şablonda): küre merkezine 17 mm'ye kadar 1, 27 mm'de 0; küreler ve burun maskesi 0."""
     global _LID_W
     if _LID_W is not None:
         return _LID_W
@@ -379,7 +379,7 @@ def _lid_weights(template: np.ndarray, nose_vertices=None, nose_weights=None) ->
     for eb, *_ in sets:
         w[eb] = 0.0
     if nose_vertices is not None and nose_weights is not None and len(nose_vertices):
-        w[np.asarray(nose_vertices)] *= 1.0 - np.clip(np.asarray(nose_weights, np.float64), 0.0, 1.0)
+        w[np.asarray(nose_vertices)] = 0.0   # burun maskesindeki hiçbir köşe kıpırdamaz
     _LID_W = w
     return w
 
