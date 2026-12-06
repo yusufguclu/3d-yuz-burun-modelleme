@@ -33,8 +33,8 @@ log = logging.getLogger("burun.nose")
 ASSETS = Path(__file__).resolve().parents[2] / "assets"
 MAX_CAM_MM = 2.5          # profil kamerasının burun dışı kontur hatası bundan büyükse görünüm atlanır
 MAX_BORDER = 0.05         # yüz konturunun bu oranı kare kenarındaysa görünüm atlanır
-FREE_MAX_LMK_WORSE = 0.3  # serbest adım burun noktalarını bundan fazla kötüleştirirse uygulanmaz (mm)
-FREE_MAX_LAP_MM = 1.5     # serbest adımın düzgünlük (Laplace) üst sınırı (mm); üstü = sivri/basamak riski
+FREE_MAX_LMK_WORSE = 0.35 # serbest adım burun noktalarını bundan fazla kötüleştirirse uygulanmaz (mm)
+FREE_MAX_LAP_MM = 1.8     # serbest adımın düzgünlük (Laplace) üst sınırı (mm); üstü = sivri/basamak riski
 PROFILE_MAX_SIDE = 1200   # profil görüntüsü bu boyuta küçültülür (hassasiyet/hız dengesi, ölçüldü)
 
 
@@ -57,16 +57,15 @@ def _fit_camera_as_profile(cam: dict, img: np.ndarray):
 
     sx, sy = img.shape[1] / cam["width"], img.shape[0] / cam["height"]
     R, t = np.asarray(cam["R"], np.float64), np.asarray(cam["t"], np.float64)
-    pc = ProfileCamera(_view_angle(R)[0], 0.0, R, t, cam["f"] * sx, cam["cx"] * sx, cam["cy"] * sy,
-                       (1.0, np.eye(2), np.zeros(2)), 0.0, 0.0, np.zeros((0, 2)))
-    return pc
+    return ProfileCamera(
+        _view_angle(R)[0], 0.0, R, t, cam["f"] * sx, cam["cx"] * sx, cam["cy"] * sy,
+        (1.0, np.eye(2), np.zeros(2)), 0.0, 0.0, np.zeros((0, 2)),
+    )
 
 
 def _mask_non_nose_rows(obs, cam, verts: np.ndarray, faces: np.ndarray, nose_idx: np.ndarray) -> None:
-    """Baş siluetinin o satırda burundan değil başka bir yerden (yarım profilde karşı kaş/göz çukuru, alın)
-    geçtiği satırları obs.border ile dışarıda bırakır: orada fotoğraf konturu burnun değildir ve burnu
-    yanlışlıkla dışa iter. Model tarafında karar: tüm kafanın satır-uç konturu, burun konturundan
-    1,5 px'ten fazla dışarıdaysa satır burun silueti değildir. mm_per_px da bu kamera için hesaplanır."""
+    """Baş siluetinin burun dışı bölgelerden (yarım profilde kaş, göz çukuru, alın) geçtiği satırları
+    maskeler ve mm_per_px hesabını doldurur."""
     from . import nose_contour, silhouette
 
     pall = cam.project(verts)
@@ -79,10 +78,12 @@ def _mask_non_nose_rows(obs, cam, verts: np.ndarray, faces: np.ndarray, nose_idx
     full_x = {int(y): x for x, y in full}
     edges = nose_contour.local_edges(faces, nose_idx, len(verts))
     ok, nx, *_ = nose_contour.rows(pall[nose_idx], edges, obs.contour[:, 1], obs.direction)
+    # Tam profile yakın açılarda (≥ 80°) alın/kaş geçişini koru; yalnız bariz dış kaş/alın taşmasını ele
+    tol_px = 4.0 if abs(cam.yaw) >= 80.0 else 2.2
     bad = np.zeros(len(obs.contour), bool)
-    for i, (x, y) in enumerate(obs.contour):
+    for i, (_, y) in enumerate(obs.contour):
         fx = full_x.get(int(y))
-        if ok[i] and fx is not None and (fx - nx[i]) * obs.direction > 1.5:
+        if ok[i] and fx is not None and (fx - nx[i]) * obs.direction > tol_px:
             bad[i] = True
     obs.border = obs.border | bad
 
@@ -90,7 +91,7 @@ def _mask_non_nose_rows(obs, cam, verts: np.ndarray, faces: np.ndarray, nose_idx
 def refine_nose(geometry: Geometry, views: list[View], ctx: Context) -> Geometry:
     if os.environ.get("BURUN_NOSE", "1") == "0" or geometry.vertices is None:
         return geometry
-    from . import nose_modes, silhouette
+    from . import nose_contour, nose_modes, silhouette
     from .flame import get_flame
 
     t0 = time.perf_counter()
@@ -105,13 +106,13 @@ def refine_nose(geometry: Geometry, views: list[View], ctx: Context) -> Geometry
     nb, fb = _bands(verts, nose_idx, face_idx)
     f35 = float(geometry.metrics.get("fit", {}).get("f35") or 26.0)
 
-    profiles = []
-    # BURUN_NOSE_PROFILE_CAM=fit: yüzü bulunan profil/yarım profil fotoğrafı (ör. 60°) oturtmada zaten
-    # kamerası çözülmüş bir görünümdür; o kamera kullanılır. Yüzsüzlerde 90° öncülü yok, açı 50–105° taranır.
-    from . import nose_contour
-
     new_cam = nose_contour.profile_fit_camera()
     fit_cams = {c.get("view_index"): c for c in geometry.cameras} if new_cam else {}
+    profiles = []
+    sil_views_used: set[int] = set()
+    n_vid_prof = 0
+    from . import nose_edges
+
     for v in views:
         if "silhouette" not in (v.roles or []) or v.image is None:
             continue
@@ -124,10 +125,13 @@ def refine_nose(geometry: Geometry, views: list[View], ctx: Context) -> Geometry
 
                 img = cv2.resize(img, (round(img.shape[1] * k), round(img.shape[0] * k)), interpolation=cv2.INTER_AREA)
             fc = fit_cams.get(v.index)
-            if fc is not None:   # kamera biliniyor: yüzün baktığı yön de (saçsız/kel başta tahmin şaşabilir)
-                from .nose_edges import _view_angle
-
-                obs = silhouette.observe(vid, img, direction=_view_angle(np.asarray(fc["R"]))[1])
+            if fc is not None:
+                ang_fc, dir_fc = nose_edges._view_angle(np.asarray(fc["R"]))
+                if ang_fc < 70.0:
+                    # 50-70° arası yarı-profilde burun yanağın üstüne biner: siluet yerine kenar (nose_edges) daha güvenlidir
+                    rep["profiles"].append({"view": vid, "skip": f"yarı-profil ({ang_fc:.1f}°); kenar yoluna bırakıldı"})
+                    continue
+                obs = silhouette.observe(vid, img, direction=dir_fc)
             else:
                 obs = silhouette.observe(vid, img)
             fr = (obs.contour[:, 1] >= obs.face_rows[0]) & (obs.contour[:, 1] <= obs.face_rows[1])
@@ -140,41 +144,61 @@ def refine_nose(geometry: Geometry, views: list[View], ctx: Context) -> Geometry
                 cam_mm = 0.0
             else:
                 # kullanıcının/otomatiğin 90° yuvasına koyduğu FOTOĞRAF ≈ tam profil; video karesinin açısı bilinmez
-                prior = (90.0, 10.0) if v.kind == "image" and str(v.slot or "").endswith("90") and not new_cam else None
-                cam = silhouette.fit_profile_camera(obs, verts, flame.faces_np, nb, fb, an["pronasale"], an["nasion"],
-                                                    float(verts[an["glabella"], 1]), f35=f35, yaw_prior=prior,
-                                                    wide=new_cam)
+                prior = (90.0, 10.0) if v.kind == "image" and str(v.slot or "").endswith("90") else None
+                cam = silhouette.fit_profile_camera(
+                    obs, verts, flame.faces_np, nb, fb, an["pronasale"], an["nasion"],
+                    float(verts[an["glabella"], 1]), f35=f35, yaw_prior=prior, wide=(prior is None),
+                )
                 cam_mm = cam.rms_px * cam.mm_per_px
-            if new_cam:
-                _mask_non_nose_rows(obs, cam, verts, flame.faces_np, nose_idx)
+            _mask_non_nose_rows(obs, cam, verts, flame.faces_np, nose_idx)
             if cam_mm > MAX_CAM_MM:
                 rep["profiles"].append({"view": vid, "skip": f"hizalama zayıf ({cam_mm:.1f} mm)", "yaw": cam.yaw})
                 continue
             band = (verts[:, 1] >= nb[0]) & (verts[:, 1] <= nb[1])
             pb = cam.project(verts[band])
+            obs.weight = 1.0 if v.kind == "image" else 0.75
+            if v.kind != "image":
+                n_vid_prof += 1
             profiles.append((obs, cam, (float(pb[:, 1].min()), float(pb[:, 1].max()))))
-            rep["profiles"].append({"view": vid, "yaw": round(cam.yaw, 1), "pitch": round(cam.pitch, 1), "cam_mm": round(cam_mm, 2),
-                                    "camera": "oturtma" if fc is not None else "siluet"})
+            sil_views_used.add(v.index)
+            rep["profiles"].append({
+                "view": vid, "kind": v.kind, "yaw": round(cam.yaw, 1), "pitch": round(cam.pitch, 1),
+                "cam_mm": round(cam_mm, 2), "camera": "oturtma" if fc is not None else "siluet",
+            })
         except Exception as exc:  # tek görünüm akışı durdurmasın
             rep["profiles"].append({"view": vid, "skip": f"{type(exc).__name__}: {exc}"})
+
+    # Video siluet kareleri çok sayıdaysa ağırlıklarını dengele; gerçek 90° foto varsa ±45° kenarları yardımcı yap
+    has_img_prof = any(r.get("kind") == "image" and "skip" not in r for r in rep["profiles"])
+    if n_vid_prof > 1:
+        vid_scale = (0.75 if has_img_prof else 0.90) / (n_vid_prof ** 0.5)
+        for obs, _, _ in profiles:
+            if obs.weight < 1.0:
+                obs.weight = float(vid_scale)
+    has_true_profile = len(profiles) > 0
+
     # ±45° burun konturu: oturtma kamerası olan çapraz görünümler (zorunlu üç fotoğrafla da çalışır)
     by_index = {v.index: v for v in views}
     if os.environ.get("BURUN_NOSE_EDGES", "1") != "0":
-        from . import nose_edges
-
         for cam in geometry.cameras:
             v = by_index.get(cam.get("view_index"))
-            if v is None or v.image is None or v.landmarks is None or "silhouette" in (v.roles or []):
+            if v is None or v.image is None or v.landmarks is None or v.index in sil_views_used:
                 continue
             vid = f"{v.slot or 'view'}#{v.index}"
             try:
                 lm = np.asarray(v.landmarks)
                 face_h = float(np.ptp(lm[:, 1]) * cam["height"])
-                res = nose_edges.side_contour(vid, v.image, cam, verts, nose_idx, an["pronasale"], an["nasion"], face_h,
-                                              faces=flame.faces_np)
+                res = nose_edges.side_contour(
+                    vid, v.image, cam, verts, nose_idx, an["pronasale"], an["nasion"], face_h,
+                    landmarks_norm=v.landmarks, subnasale_vid=an.get("subnasale"), faces=flame.faces_np,
+                )
                 if res is not None:
+                    if has_true_profile:
+                        res[0].weight *= 0.22
+                    elif v.kind == "frame":
+                        res[0].weight *= 0.65
                     profiles.append(res)
-                    rep["profiles"].append({"view": vid, "kind": "kenar", "angle": round(res[1].yaw, 1), "points": int(len(res[0].contour))})
+                    rep["profiles"].append({"view": vid, "kind": "kenar", "angle": round(res[1].yaw, 1), "points": int(len(res[0].contour)), "w": round(res[0].weight, 2)})
             except Exception as exc:
                 rep["profiles"].append({"view": vid, "kind": "kenar", "skip": f"{type(exc).__name__}: {exc}"})
     if not profiles:
@@ -186,15 +210,19 @@ def refine_nose(geometry: Geometry, views: list[View], ctx: Context) -> Geometry
     for cam in geometry.cameras:
         v = by_index.get(cam.get("view_index"))
         if v is not None and v.landmarks is not None:
-            lviews.append((cam, np.asarray(v.landmarks, np.float64)[:, :2] * np.array([cam["width"], cam["height"]])))
+            lviews.append((cam, np.asarray(v.landmarks, np.float64)[:, :2] * np.array([cam["width"], cam["height"]]), v.kind))
     modes = nose_modes.build(flame)
     alpha, fit_rep = nose_modes.fit(verts, modes, profiles, lviews, flame)
-    first, last = fit_rep["iter0"], fit_rep[max(fit_rep)]
+    first, last = fit_rep["iter0"], fit_rep[max(fit_rep, key=lambda k: int(k[4:]))]
+    m0 = first["profile_mm_mean"]
+    m1 = last["profile_mm_mean"]
     rep.update({"alpha_norm": round(float(np.linalg.norm(alpha)), 3),
-                "profile_mm_before": round(first["profile_mm_mean"], 2), "profile_mm_after": round(last["profile_mm_mean"], 2),
-                "landmark_mm_before": round(first["landmark_mm_mean"] or 0, 2), "landmark_mm_after": round(last["landmark_mm_mean"] or 0, 2)})
+                "profile_mm_before": round(m0, 2) if m0 is not None else None,
+                "profile_mm_after": round(m1, 2) if m1 is not None else None,
+                "landmark_mm_before": round(first["landmark_mm_mean"] or 0, 2),
+                "landmark_mm_after": round(last["landmark_mm_mean"] or 0, 2)})
     v2 = verts
-    if last["profile_mm_mean"] >= first["profile_mm_mean"]:
+    if m0 is None or m1 is None or m1 >= m0:
         rep["reason"] = "modlar profil farkını azaltmadı; uygulanmadı"
     else:
         v2 = nose_modes.apply(verts, modes, alpha)
@@ -212,11 +240,14 @@ def refine_nose(geometry: Geometry, views: list[View], ctx: Context) -> Geometry
             finally:
                 nose_free.LAMBDA_L = lam0
         f0, f1 = frep["iter0"], frep[f"iter{nose_free.ITERS}"]
-        free = {"profile_mm_before": round(f0["profile_mm_mean"], 2), "profile_mm_after": round(f1["profile_mm_mean"], 2),
-                "landmark_mm_before": round(f0["landmark_mm_mean"] or 0, 2), "landmark_mm_after": round(f1["landmark_mm_mean"] or 0, 2),
+        fm0, fm1 = f0["profile_mm_mean"], f1["profile_mm_mean"]
+        free = {"profile_mm_before": round(fm0, 2) if fm0 is not None else None,
+                "profile_mm_after": round(fm1, 2) if fm1 is not None else None,
+                "landmark_mm_before": round(f0["landmark_mm_mean"] or 0, 2),
+                "landmark_mm_after": round(f1["landmark_mm_mean"] or 0, 2),
                 "smoothness_mm_max": round(frep["smoothness_mm_max"], 2), "max_disp_mm": round(f1["max_disp_mm"], 2),
                 "lambda_l": frep.get("lambda_l", nose_free.LAMBDA_L)}
-        ok = (f1["profile_mm_mean"] < f0["profile_mm_mean"]
+        ok = (fm0 is not None and fm1 is not None and fm1 < fm0
               and (f1["landmark_mm_mean"] or 0) <= (f0["landmark_mm_mean"] or 0) + FREE_MAX_LMK_WORSE
               and frep["smoothness_mm_max"] <= FREE_MAX_LAP_MM)
         free["applied"] = bool(ok)

@@ -25,14 +25,17 @@ from .flame import Flame
 
 DEFAULT_F35 = 26.0
 NOSE_WEIGHT = 2.5
+EYE_RIM_WEIGHT = 2.2
 HUBER_DELTA = 0.01          # yüz yüksekliğinin %1'i
 LAMBDA_BETA = 2e-6
-LAMBDA_PSI = 2e-5
+LAMBDA_PSI = 3e-5           # göz kapağı/nötr ifadenin statik kameraya aşırı sapmasını sınırlar
 LAMBDA_F = 1e-3
 VIS_COS = 0.15              # normal·bakış < bu ise nokta görünmez sayılır
 MIN_VISIBLE = 12            # bundan az görünür noktası kalan görünüm oturtmaya katılmaz
 MIN_FACE_PX = 40            # yüz yüksekliği bundan küçükse (ya da bozuk noktalar) görünüm atlanır
 MAX_INIT_ERR = 0.15         # solvePnP sonrası medyan hata / yüz yüksekliği bundan büyükse atlanır
+# MediaPipe göz kapağı kontur indeksleri: alt/üst kapak yüksekliği (yüz ifadesi nötrlenince küre taşmasın)
+EYE_RIM_IDS = {33, 133, 159, 145, 362, 263, 386, 374}
 # MediaPipe yüz ovali (FACEMESH_FACE_OVAL): görüşe göre kayan siluet noktaları, oturtmada kullanılmaz.
 FACE_OVAL = {10, 338, 297, 332, 284, 251, 389, 356, 454, 323, 361, 288, 397, 365, 379, 378, 400, 377, 152,
              148, 176, 149, 150, 136, 172, 58, 132, 93, 234, 127, 162, 21, 54, 103, 67, 109}
@@ -109,13 +112,14 @@ def fit_multiview(views: list[FitView], flame: Flame, n_shape: int = 300, n_expr
     dev = torch.device(device)
     ids = flame.lmk.mp_ids
     nose = flame.lmk.is_nose
+    eye_rim = np.isin(ids, list(EYE_RIM_IDS))
     oval = np.isin(ids, list(FACE_OVAL)) & (not use_oval)
     l0, ls, le = (x.to(dev) for x in flame.landmark_basis(n_shape, n_expr))
     p3_t = l0.cpu().numpy()
     n3_t = _landmark_normals(flame)
 
     f35_0 = next((v.f35 for v in views if v.f35), None) or DEFAULT_F35
-    obs, wts, scales, poses, centers, longs = [], [], [], [], [], []
+    obs, wts, scales, poses, centers, longs, view_kinds = [], [], [], [], [], [], []
     kept, skipped = [], []
     for v in views:
         p2 = v.pts_px[ids].astype(np.float64)
@@ -137,19 +141,29 @@ def fit_multiview(views: list[FitView], flame: Flame, n_shape: int = 300, n_expr
         if not (np.isfinite(rvec).all() and np.isfinite(tvec).all() and tvec[2] > 0 and init_err < MAX_INIT_ERR):
             skipped.append((v.name, f"başlangıç pozu tutarsız (hata {init_err:.2f} yüz)"))
             continue
-        w = (vis & ~oval).astype(np.float32) * np.where(nose, NOSE_WEIGHT, 1.0).astype(np.float32)
+        base_w = np.where(nose, NOSE_WEIGHT, np.where(eye_rim, EYE_RIM_WEIGHT, 1.0)).astype(np.float32)
+        w = (vis & ~oval).astype(np.float32) * base_w
         if (w > 0).sum() < MIN_VISIBLE:
             continue  # neredeyse profil ya da bozuk nokta: bu görünüm atlanır
         kept.append(v)
         obs.append(p2); wts.append(w); scales.append(face_h); poses.append((rvec, tvec))
         centers.append((v.wh[0] / 2, v.wh[1] / 2)); longs.append(max(v.wh))
+        view_kinds.append(getattr(v, "kind", "image"))
     if not kept:
         raise ValueError(f"oturtma için uygun görünüm yok: {skipped}")
     views = kept
     t_init = time.perf_counter()
 
+    # Fotoğraf ve video karelerinin toplam veri etkisini dengele (çoklu kareler beta düzenlileşmesini boğmasın)
+    n_img = sum(1 for k in view_kinds if k == "image")
+    n_frm = len(view_kinds) - n_img
+    frm_w = min(0.45, (0.40 * n_img) / max(1, n_frm)) if (n_img > 0 and n_frm > 0) else 1.0
+    vw = np.array([1.0 if k == "image" else frm_w for k in view_kinds], dtype=np.float32)
+    vw_sum = float(vw.sum())
+    vw_scale = float(min(3.5, vw_sum) / max(vw_sum, 1e-6))
+
     T = lambda x: torch.as_tensor(np.asarray(x), dtype=torch.float32, device=dev)  # noqa: E731
-    obs_t, w_t, sc_t = T(np.stack(obs)), T(np.stack(wts)), T(scales)
+    obs_t, w_t, sc_t, vw_t = T(np.stack(obs)), T(np.stack(wts)), T(scales), T(vw)
     ctr_t, long_t = T(centers), T(longs)
     rvec = T(np.stack([p[0] for p in poses])).requires_grad_(True)
     tvec = T(np.stack([p[1] for p in poses])).requires_grad_(True)
@@ -169,7 +183,8 @@ def fit_multiview(views: list[FitView], flame: Flame, n_shape: int = 300, n_expr
     def data_loss():
         r = torch.linalg.norm(residuals(), dim=-1)              # (V, L)
         h = torch.where(r < HUBER_DELTA, 0.5 * r ** 2, HUBER_DELTA * (r - 0.5 * HUBER_DELTA))
-        return ((h * w_t).sum(1) / w_t.sum(1).clamp_min(1e-6)).sum()
+        per_view = (h * w_t).sum(1) / w_t.sum(1).clamp_min(1e-6)
+        return (per_view * vw_t).sum() * vw_scale
 
     def prior_f():
         return LAMBDA_F * (log_f - math.log(f35_0)) ** 2
@@ -232,6 +247,40 @@ def fit_multiview(views: list[FitView], flame: Flame, n_shape: int = 300, n_expr
 ANCHORS_JSON = Path(__file__).resolve().parents[2] / "assets" / "flame_anchors.json"  # C'nin çapa köşeleri
 
 
+FLAME_MASKS_PKL = Path(__file__).resolve().parents[2] / "assets" / "flame" / "FLAME_masks.pkl"
+
+
+def _seat_eyeballs(verts: np.ndarray) -> np.ndarray:
+    """Bağımsız sol/sağ göz kürelerinin ön/alt göz kapağından dışarı taşmasını geometrik olarak önler."""
+    if not FLAME_MASKS_PKL.exists():
+        return verts
+    import pickle
+
+    m = pickle.load(FLAME_MASKS_PKL.open("rb"), encoding="latin1")
+    out = verts.copy()
+    for side in ("left", "right"):
+        eb_key, er_key = f"{side}_eyeball", f"{side}_eye_region"
+        if eb_key not in m or er_key not in m:
+            continue
+        eb_idx = np.asarray(m[eb_key], dtype=np.int64)
+        er_idx = np.asarray(m[er_key], dtype=np.int64)
+        ec = out[eb_idx].mean(0)
+        eb_front = out[eb_idx][out[eb_idx, 2] > ec[2]]
+        if not len(eb_front):
+            continue
+        r_eb = float(np.median(np.linalg.norm(eb_front - ec[None, :], axis=1)))
+        er_front = out[er_idx][out[er_idx, 2] > ec[2] + 0.002]
+        if not len(er_front):
+            continue
+        gap = np.linalg.norm(er_front - ec[None, :], axis=1) - r_eb
+        p2 = float(np.percentile(gap, 2))
+        if p2 < 0.0010:
+            # Küreyi (-Z) kapak içi açıklığını koruyacak kadar geriye oturt (maks 1.5 mm)
+            recess = float(np.clip(0.0010 - p2, 0.0, 0.0015))
+            out[eb_idx, 2] -= recess
+    return out
+
+
 def _anchor_vertices() -> dict[str, int]:
     if not ANCHORS_JSON.exists():
         return {}
@@ -273,6 +322,7 @@ def fit_from_views(views, safe_mode: bool = False, device: str = "cpu") -> dict:
     from . import scale
 
     verts, cams, scale_info = scale.apply(res.vertices, res.cameras, scale.measure(fv, res.cameras, res.vertices))
+    verts = _seat_eyeballs(np.asarray(verts, dtype=np.float32))
     anchors = {k: verts[i].round(6).tolist() for k, i in _anchor_vertices().items()}
     return {
         "vertices": verts, "faces": flame.faces_np, "anchors": anchors, "cameras": cams,

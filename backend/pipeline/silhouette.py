@@ -64,14 +64,19 @@ def person_mask(cat: np.ndarray, head_only: bool = True) -> np.ndarray:
     return m.astype(bool)
 
 
-def facing(cat: np.ndarray) -> int:
+def facing(cat: np.ndarray, mask: np.ndarray | None = None) -> int:
     """Yüzün görüntüde baktığı yön: -1 sola (küçük x), +1 sağa. Yüz teni merkezi saç merkezinin önündedir."""
-    fy, fx = np.nonzero(cat == FACE_SKIN)
-    hy, hx = np.nonzero(cat == HAIR)
+    in_head = mask if mask is not None else np.ones(cat.shape[:2], dtype=bool)
+    fy, fx = np.nonzero(in_head & (cat == FACE_SKIN))
+    if len(fx) < 50:
+        fy, fx = np.nonzero(cat == FACE_SKIN)
     if len(fx) < 50:
         raise ValueError("profil karesinde yüz teni bulunamadı")
-    if len(hx) < 50:  # saç yoksa: yüz tenini kişi maskesinin merkezine göre
-        py, px = np.nonzero(cat != BG)
+    hy, hx = np.nonzero(in_head & (cat == HAIR))
+    if len(hx) < 50:  # saç yoksa: yüz tenini baş maskesinin merkezine göre
+        py, px = np.nonzero(in_head & (cat != BG))
+        if len(px) < 50:
+            py, px = np.nonzero(cat != BG)
         return int(np.sign(fx.mean() - px.mean()) or 1)
     return int(np.sign(fx.mean() - hx.mean()) or 1)
 
@@ -99,25 +104,55 @@ class ProfileObs:
     mask: np.ndarray             # (H, W) bool baş maskesi
     border: np.ndarray           # (N,) bool: kontur noktası kare kenarına değiyor (kadraj dışı olabilir)
     skin: np.ndarray | None = None  # (N,) bool: kontur noktası yüz teni (saç sınırı değil: perçem, sakal)
+    weight: float = 1.0          # bu profil gözleminin göreceli güven ağırlığı
 
 
 def observe(view_id: str, rgb: np.ndarray, direction: int | None = None) -> ProfileObs:
-    """direction verilirse (kamerası bilinen görünüm) yüzün baktığı yön saç/ten dağılımından tahmin edilmez."""
     cat = categories(rgb)
     mask = person_mask(cat)
-    d = direction if direction in (-1, 1) else facing(cat)
-    fy = np.nonzero(cat == FACE_SKIN)[0]
+    h, w = rgb.shape[:2]
+    my, mx = np.nonzero(mask)
+    if len(my) < 50:
+        raise ValueError("profil karesinde baş maskesi bulunamadı")
+    y0b, y1b = int(my.min()), int(my.max()) + 1
+    x0b, x1b = int(mx.min()), int(mx.max()) + 1
+    if (y1b - y0b) / float(h) < 0.58 and (x1b - x0b) / float(w) < 0.58:
+        # Uzak çekim veya kalabalık kadraj: başı kırpıp 256x256 segmenteri ikinci kez çalıştır
+        pad = max(32, int(round(0.35 * max(y1b - y0b, x1b - x0b))))
+        cy0, cy1 = max(0, y0b - pad), min(h, y1b + pad)
+        cx0, cx1 = max(0, x0b - pad), min(w, x1b + pad)
+        if (cy1 - cy0) < int(0.88 * h) or (cx1 - cx0) < int(0.88 * w):
+            cat_c = categories(rgb[cy0:cy1, cx0:cx1])
+            mask_c = person_mask(cat_c)
+            orig_area = max(1, int(mask[cy0:cy1, cx0:cx1].sum()))
+            if int((mask_c & (cat_c == FACE_SKIN)).sum()) >= 50 and int(mask_c.sum()) >= int(0.65 * orig_area):
+                cat_full = cat.copy()
+                cat_full[cy0:cy1, cx0:cx1] = cat_c
+                cat = cat_full
+                mask_full = np.zeros_like(mask)
+                mask_full[cy0:cy1, cx0:cx1] = mask_c
+                mask = mask_full
+
+    d = int(np.sign(direction)) if direction else facing(cat, mask)
+    d = d or 1
+    fy = np.nonzero(mask & (cat == FACE_SKIN))[0]
+    if len(fy) < 50:
+        fy = np.nonzero(cat == FACE_SKIN)[0]
+    if len(fy) == 0:
+        raise ValueError("profil karesinde yüz teni bulunamadı")
     rows = (int(np.percentile(fy, 0.5)), int(np.percentile(fy, 99.5)))
     c = front_contour(mask, d)
-    w = rgb.shape[1]
+    if len(c) == 0:
+        raise ValueError("profil karesinde kontur bulunamadı")
     border = (c[:, 0] <= BORDER_PX) | (c[:, 0] >= w - BORDER_PX)
-    # kontur noktasının hemen içindeki 3 pikselden biri yüz teniyse "ten" (saç sınırı değil)
+    # kontur noktasının hemen içindeki 3 pikselden biri baş içinde yüz teniyse "ten" (saç/arka plan değil)
     xi = np.clip(np.round(c[:, 0] - 0.5 * d).astype(int), 0, w - 1)
-    yi = np.clip(c[:, 1].astype(int), 0, rgb.shape[0] - 1)
+    yi = np.clip(c[:, 1].astype(int), 0, h - 1)
     skin = np.zeros(len(c), bool)
     for k in range(3):
-        skin |= cat[yi, np.clip(xi - d * k, 0, w - 1)] == FACE_SKIN
-    return ProfileObs(view_id, (w, rgb.shape[0]), d, c, rows, mask, border, skin)
+        xk = np.clip(xi - d * k, 0, w - 1)
+        skin |= mask[yi, xk] & (cat[yi, xk] == FACE_SKIN)
+    return ProfileObs(view_id, (w, h), d, c, rows, mask, border, skin)
 
 
 def render_mask(verts_px: np.ndarray, z: np.ndarray, faces: np.ndarray, wh: tuple[int, int]) -> np.ndarray:
@@ -217,21 +252,17 @@ def fit_profile_camera(obs: ProfileObs, verts: np.ndarray, faces: np.ndarray, no
     Burun ucu ve kökü eşleşmesi ICP'ye de ağırlıklı katılır (ölçek/konum kaymasın; bölge küçük, çenede
     sakal olabilir). Puan = iki yönlü kontur hatası (mm) + açı öncülü:
     yaw_prior (ortalama, σ): kullanıcının 90° yuvasına koyduğu fotoğrafta (90, 10); yoksa öncül yok.
-    Eğim ±10° (öncül σ 10°). Arama kabadan inceye (10° sonra 5°).
+    Eğim ±10° (öncül σ 10°). Arama kabadan inceye (10° sonra 5°/2.5°).
     """
     if yaws is None and pitches is None:
-        lo = 50 if wide else (70 if yaw_prior else 60)
+        lo = 70 if yaw_prior else (50 if wide else 60)
         coarse = fit_profile_camera(obs, verts, faces, nose_y_band, face_y_band, tip_vid, nasion_vid, glabella_y,
-                                    f35, yaw_prior, range(lo, 106, 10), (-10, 0, 10), iters)
-        fine = fit_profile_camera(obs, verts, faces, nose_y_band, face_y_band, tip_vid, nasion_vid, glabella_y, f35,
-                                  yaw_prior, [coarse.yaw - 5, coarse.yaw, coarse.yaw + 5],
-                                  sorted({max(-10, coarse.pitch - 5), coarse.pitch, min(10, coarse.pitch + 5)}), iters)
-        if not wide:
-            return fine
-        # geniş aramada bir kademe daha (2,5°): 5° adım yarım profilde burun bandına mm düzeyinde kayma katıyor
+                                    f35, yaw_prior, range(lo, 106, 10), (-10, 0, 10), iters, wide)
+        fine_yaws = ([coarse.yaw - 5, coarse.yaw - 2.5, coarse.yaw, coarse.yaw + 2.5, coarse.yaw + 5]
+                     if wide else [coarse.yaw - 5, coarse.yaw, coarse.yaw + 5])
         return fit_profile_camera(obs, verts, faces, nose_y_band, face_y_band, tip_vid, nasion_vid, glabella_y, f35,
-                                  yaw_prior, [fine.yaw - 2.5, fine.yaw, fine.yaw + 2.5],
-                                  sorted({max(-10, fine.pitch - 2.5), fine.pitch, min(10, fine.pitch + 2.5)}), iters)
+                                  yaw_prior, fine_yaws,
+                                  sorted({max(-10, coarse.pitch - 5), coarse.pitch, min(10, coarse.pitch + 5)}), iters, wide)
     w, h = obs.wh
     f = f35 / 36.0 * max(w, h)
     c = np.array([w / 2, h / 2])
@@ -241,14 +272,16 @@ def fit_profile_camera(obs: ProfileObs, verts: np.ndarray, faces: np.ndarray, no
         # saç sınırı (perçem, sakal) ve ona HAIR_MARGIN_PX satırdan yakın ten noktaları hizalamaya katılmaz:
         # perçemin hemen altında alın görünmez, ten konturu saç sınırında kesilir
         hair_y = obs.contour[~obs.skin, 1]
-        # saç yoksa (kel/kazınmış baş, şapka arka planla birleşmiş) boş maske; False skaler olunca
-        # ~False = -1 tamsayı olur ve bool dizisiyle &= çöker
-        near_hair = ((np.abs(obs.contour[:, 1][:, None] - hair_y[None, :]) < HAIR_MARGIN_PX).any(1) if len(hair_y)
-                     else np.zeros(len(obs.contour), bool))
-        ok_pts &= obs.skin & ~near_hair
+        if len(hair_y):
+            near_hair = (np.abs(obs.contour[:, 1][:, None] - hair_y[None, :]) < HAIR_MARGIN_PX).any(1)
+            ok_pts &= obs.skin & ~near_hair
+        else:
+            ok_pts &= obs.skin
     allimg = obs.contour[ok_pts]
     yn0, yn1 = nose_y_band
-    top = min(glabella_y + 0.005, float(verts[nasion_vid, 1]) + 0.010)   # kaş üstü/perçem bölgesi hariç
+    # Genişletilmiş burun maskesi nasion'a kadar çıksa da hizalama ICP'si için kaş/alın bandını koru
+    yn1 = min(yn1, float(verts[nasion_vid, 1]) - 0.002)
+    top = min(glabella_y + 0.006, float(verts[nasion_vid, 1]) + 0.014)   # kaş üstü/perçem bölgesi hariç
     best = None
     for yaw in yaws:
         for pitch in pitches:
