@@ -360,6 +360,93 @@ def _seat_eyeballs_v2(verts: np.ndarray, template: np.ndarray) -> tuple[np.ndarr
     return out.astype(np.float32), rep
 
 
+LID_MAX_MM = 5.0         # ön fotoğraftaki kapak açıklığı aktarılırken köşe başına üst sınır
+LID_MIN_GAP_M = 0.0003   # kapak, küreye bu kadardan fazla gömülmez (z-çakışması/delinme olmasın)
+_LID_W = None
+
+
+def _lid_weights(template: np.ndarray, nose_vertices=None, nose_weights=None) -> np.ndarray:
+    """Göz çevresi ağırlığı (şablonda): küre merkezine 17 mm'ye kadar 1, 27 mm'de 0; küreler ve burun hariç."""
+    global _LID_W
+    if _LID_W is not None:
+        return _LID_W
+    w = np.zeros(len(template))
+    sets = _eye_sets(template)
+    for eb, *_ in sets:
+        d = np.linalg.norm(template - template[eb].mean(0), axis=1)
+        t = np.clip((0.027 - d) / 0.010, 0.0, 1.0)
+        w = np.maximum(w, t * t * (3.0 - 2.0 * t))
+    for eb, *_ in sets:
+        w[eb] = 0.0
+    if nose_vertices is not None and nose_weights is not None and len(nose_vertices):
+        w[np.asarray(nose_vertices)] *= 1.0 - np.clip(np.asarray(nose_weights, np.float64), 0.0, 1.0)
+    _LID_W = w
+    return w
+
+
+def _front_view_index(cameras: list[dict]) -> int | None:
+    """Dokuda göz için esas alınan ön fotoğrafa en yakın oturtma görünümü (video karesi değil)."""
+    best, best_key = None, None
+    for i, cam in enumerate(cameras):
+        if cam.get("kind", "image") != "image":
+            continue
+        n = np.asarray(cam["R"], np.float64) @ np.array([0.0, 0.0, 1.0])
+        yaw = abs(math.degrees(math.atan2(n[0], -n[2])))
+        pitch = abs(math.degrees(math.asin(float(np.clip(-n[1], -1.0, 1.0)))))
+        if yaw > 20.0 or pitch > 20.0:
+            continue
+        key = (cam.get("slot") != "front", yaw + 1.5 * pitch + float(cam.get("reproj_error_px") or 0.0))
+        if best_key is None or key < best_key:
+            best, best_key = i, key
+    return best
+
+
+def _bake_front_eyelids(verts: np.ndarray, flame: Flame, res: FitResult, s: float) -> tuple[np.ndarray, dict]:
+    """Ön fotoğraftaki göz kapağı açıklığını (o görünümün ifade katsayıları) yalnızca göz çevresine uygular.
+
+    Kimlik şekli ifadesiz üretiliyor; doku ise ön fotoğraftan izdüşürülüyor. Kişi fotoğrafta gözünü
+    nötr FLAME'den daha az/çok açtıysa kapak pikselleri küreye, iris/göz akı pikselleri kapağa düşüyordu.
+    """
+    i = _front_view_index(res.cameras)
+    if i is None:
+        return verts, {"uygulandi": False, "neden": "ön görünüm yok"}
+    template = flame.v_template.cpu().numpy().astype(np.float64)
+    psi = np.asarray(res.psi[i], np.float64)
+    E = flame.exprdirs[..., :len(psi)].cpu().numpy().astype(np.float64)
+    w = _lid_weights(template, getattr(flame, "nose_vertices", None), getattr(flame, "nose_weights", None))
+    d = np.einsum("vck,k->vc", E, psi) * float(s) * w[:, None]
+    mag = np.linalg.norm(d, axis=1)
+    cap = LID_MAX_MM * 1e-3
+    d *= np.minimum(1.0, cap / np.maximum(mag, 1e-12))[:, None]
+    base = np.asarray(verts, np.float64)
+    out = base + d
+    clamped = 0
+    for eb, *_ in _eye_sets(template):          # kapak küreye gömülmesin (önceki boşluktan/0,3 mm'den derine inmez)
+        c = out[eb].mean(0)
+        front = out[eb][out[eb, 2] > c[2]]
+        if not len(front):
+            continue
+        r = float(np.median(np.linalg.norm(front - c, axis=1)))
+        idx = np.flatnonzero((w > 0) & (np.linalg.norm(base - c, axis=1) < 0.027) & (base[:, 2] > c[2]))
+        g_b = np.linalg.norm(base[idx] - c, axis=1) - r
+        q = out[idx] - c
+        dist = np.linalg.norm(q, axis=1).clip(1e-9)
+        floor = np.minimum(g_b, LID_MIN_GAP_M)
+        bad = (dist - r) < floor
+        if np.any(bad):
+            out[idx[bad]] = c + q[bad] / dist[bad, None] * (r + floor[bad])[:, None]
+            clamped += int(bad.sum())
+    moved = np.linalg.norm(out - base, axis=1)
+    core = w > 0.5
+    return out.astype(np.float32), {
+        "uygulandi": True, "gorunum": res.cameras[i].get("view_id"),
+        "psi_norm": round(float(np.linalg.norm(psi)), 3),
+        "kayma_mm_max": round(float(moved.max() * 1000), 2),
+        "kayma_mm_ort": round(float(moved[core].mean() * 1000), 2) if core.any() else 0.0,
+        "kurede_kirpilan": clamped,
+    }
+
+
 def _anchor_vertices() -> dict[str, int]:
     if not ANCHORS_JSON.exists():
         return {}
@@ -406,13 +493,20 @@ def fit_from_views(views, safe_mode: bool = False, device: str = "cpu") -> dict:
         verts = _seat_eyeballs(np.asarray(verts, dtype=np.float32))
     else:
         verts, eye_rep = _seat_eyeballs_v2(np.asarray(verts, dtype=np.float32), flame.v_template.cpu().numpy())
+    lid_rep = None
+    if os.environ.get("BURUN_EYE_LID", "1") != "0":
+        s_app = float(scale_info.get("scale", 1.0)) if scale_info.get("applied") else 1.0
+        try:
+            verts, lid_rep = _bake_front_eyelids(np.asarray(verts, dtype=np.float32), flame, res, s_app)
+        except Exception as exc:  # göz kapağı aktarımı başarısızsa ifadesiz şekille devam
+            lid_rep = {"uygulandi": False, "neden": f"{type(exc).__name__}: {exc}"}
     anchors = {k: verts[i].round(6).tolist() for k, i in _anchor_vertices().items()}
     return {
         "vertices": verts, "faces": flame.faces_np, "anchors": anchors, "cameras": cams,
         "metrics": {"fit": {"f35": round(res.f35, 2), "beta_norm": round(float(np.linalg.norm(res.beta)), 3),
                             "per_view": res.per_view, "timings_ms": res.timings_ms,
                             "skipped_views": [{"view": n, "reason": r} for n, r in res.skipped],
-                            "eye_seat": eye_rep},
+                            "eye_seat": eye_rep, "eye_lid": lid_rep},
                     "scale": scale_info},
         "source": "fit",
     }
