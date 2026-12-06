@@ -48,11 +48,11 @@ def _expand_nose_vertices(v: np.ndarray, masks: dict) -> np.ndarray:
     is_blocked = np.zeros(len(v), dtype=bool)
     is_blocked[blocked] = True
 
-    # Üst kemer/kök (nasion y=34.3 mm, glabella y=48.7 mm): göz iç köşesi/kaş dışına taşmadan dar koridor
+    # Üst kemer/kök (nasion y=34.3 mm, glabella y=48.7 mm): kaş ortasına kadar dar koridor (glabella korunur)
     upper_bridge = (
         (v[:, 1] >= 0.015)
-        & (v[:, 1] <= 0.041)
-        & (np.abs(v[:, 0]) <= 0.0125)
+        & (v[:, 1] <= 0.0445)
+        & (np.abs(v[:, 0]) <= 0.012)
         & (v[:, 2] >= 0.042)
         & (~is_blocked)
     )

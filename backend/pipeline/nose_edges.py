@@ -57,11 +57,11 @@ def _dp_track_contour(
     eye_forbid: np.ndarray | None,
     row_specs: list[tuple[int, int, int, float]],
     thr: float,
-) -> tuple[list[tuple[float, float]], list[float]]:
+) -> tuple[list[tuple[float, float]], list[float], float]:
     """Viterbi / dinamik programlama ile satırlar boyunca pürüzsüz burun konturu takip eder (gürültü/kirpik sıçramaz)."""
     n_rows = len(row_specs)
     if n_rows < MIN_MATCHES:
-        return [], []
+        return [], [], 0.0
     # Her satır için olası x aralığı genişliği maks ~2*half+1 (~60 px)
     dp_scores: list[np.ndarray] = []
     dp_prev: list[np.ndarray] = []
@@ -101,15 +101,18 @@ def _dp_track_contour(
 
     pts: list[tuple[float, float]] = []
     model_x: list[float] = []
+    score_sum = 0.0
     for i, (y, a, _, xm) in enumerate(row_specs):
         x_int = a + path_idx[i]
         if eye_forbid is not None and eye_forbid[y, x_int]:
             continue
-        if float(gx[y, x_int]) < 0.90 * thr:
+        gval = float(gx[y, x_int])
+        if gval < 0.90 * thr:
             continue
         pts.append((float(x_int) + 0.5, float(y) + 0.5))
         model_x.append(float(xm))
-    return pts, model_x
+        score_sum += gval / scale
+    return pts, model_x, score_sum
 
 
 def _view_angle(R: np.ndarray) -> tuple[float, int]:
@@ -122,7 +125,8 @@ def _view_angle(R: np.ndarray) -> tuple[float, int]:
 def side_contour(view_id: str, rgb: np.ndarray, cam: dict, verts: np.ndarray, nose_idx: np.ndarray,
                  tip_vid: int, nasion_vid: int, face_h_px: float,
                  landmarks_norm: np.ndarray | None = None,
-                 subnasale_vid: int | None = None) -> tuple[ProfileObs, ProfileCamera, tuple] | None:
+                 subnasale_vid: int | None = None,
+                 faces: np.ndarray | None = None) -> tuple[ProfileObs, ProfileCamera, tuple] | None:
     """Bir çapraz görünümde burun dış çizgisi kenarlarını bulur. Uygun değilse None."""
     R, t = np.asarray(cam["R"]), np.asarray(cam["t"])
     ang, d = _view_angle(R)
@@ -138,36 +142,62 @@ def side_contour(view_id: str, rgb: np.ndarray, cam: dict, verts: np.ndarray, no
     pcam.mm_per_px = z / f * 1000.0
     fh = face_h_px * k
     gray = cv2.cvtColor(img, cv2.COLOR_RGB2GRAY)
-    gray = cv2.bilateralFilter(gray, 7, 30, 7)
-    gx = np.abs(cv2.Scharr(gray.astype(np.float32), cv2.CV_32F, 1, 0))
+    clahe = cv2.createCLAHE(clipLimit=1.6, tileGridSize=(8, 8))
+    gray = cv2.addWeighted(gray, 0.55, clahe.apply(gray), 0.45, 0.0)
+    d_bilat = max(5, min(9, int(round(fh / 45.0)) | 1))
+    gray = cv2.bilateralFilter(gray, d_bilat, 28, d_bilat)
+    gx_signed = cv2.Scharr(gray.astype(np.float32), cv2.CV_32F, 1, 0)
     eye_forbid = _eye_forbid_mask(img.shape[:2], landmarks_norm, fh)
     if eye_forbid is not None:
-        gx[eye_forbid] = 0.0
+        gx_signed[eye_forbid] = 0.0
     half = max(4, int(round(SEARCH_FRAC * fh)))
     if subnasale_vid is not None:
         p_sub = pcam.project(verts[[subnasale_vid]])[0]
-        y_tip_ext = float(p_tip[1]) + 0.42 * max(0.0, float(p_sub[1]) - float(p_tip[1]))
+        y_tip_ext = float(p_tip[1]) + 0.45 * max(0.0, float(p_sub[1]) - float(p_tip[1]))
     else:
-        y_tip_ext = float(p_tip[1]) + 0.04 * fh
+        y_tip_ext = float(p_tip[1]) + 0.045 * fh
     y0, y1 = int(math.ceil(min(p_nas[1], p_tip[1]))), int(math.floor(max(p_nas[1], y_tip_ext)))
-    roi = gx[max(0, y0):min(gx.shape[0], y1 + 1)]
-    if roi.size == 0:
+    ys_all = np.arange(max(0, y0), min(gx_signed.shape[0], y1 + 1), dtype=np.int32)
+    if len(ys_all) < MIN_MATCHES:
         return None
-    thr = EDGE_REL_THR * float(np.percentile(roi, 95))
-    row_specs: list[tuple[int, int, int, float]] = []
-    for y in range(y0, y1 + 1):
-        if not (0 <= y < gx.shape[0]):
-            continue
-        near = np.flatnonzero(np.abs(pv[:, 1] - y) < 1.5)
-        if not len(near):
-            continue
-        xm = float(pv[near, 0][np.argmax(pv[near, 0] * d)])
-        a, b = int(max(0, xm - half)), int(min(gx.shape[1] - 1, xm + half))
-        if b <= a:
-            continue
-        row_specs.append((y, a, b, xm))
 
-    pts_list, model_x = _dp_track_contour(gx, eye_forbid, row_specs, thr)
+    row_specs: list[tuple[int, int, int, float]] = []
+    if faces is not None:
+        from . import nose_contour
+
+        edges = nose_contour.local_edges(faces, nose_idx, len(verts))
+        ok_r, xm_r, *_ = nose_contour.rows(pv, edges, ys_all.astype(np.float64) + 0.5, d)
+        for yi, y in enumerate(ys_all):
+            if not ok_r[yi]:
+                continue
+            xm = float(xm_r[yi])
+            a, b = int(max(0, xm - half)), int(min(gx_signed.shape[1] - 1, xm + half))
+            if b <= a or (eye_forbid is not None and eye_forbid[int(y), a:b + 1].all()):
+                continue
+            row_specs.append((int(y), a, b, xm))
+    else:
+        for y in ys_all:
+            near = np.flatnonzero(np.abs(pv[:, 1] - y) < 1.5)
+            if not len(near):
+                continue
+            xm = float(pv[near, 0][np.argmax(pv[near, 0] * d)])
+            a, b = int(max(0, xm - half)), int(min(gx_signed.shape[1] - 1, xm + half))
+            if b <= a or (eye_forbid is not None and eye_forbid[int(y), a:b + 1].all()):
+                continue
+            row_specs.append((int(y), a, b, xm))
+
+    if len(row_specs) < MIN_MATCHES:
+        return None
+    row_peaks = np.array([float(np.abs(gx_signed[y, a:b + 1]).max()) for y, a, b, _ in row_specs], dtype=np.float64)
+    thr = max(12.0, EDGE_REL_THR * float(np.percentile(row_peaks, 90)))
+
+    # Tek işaretli çift polarite DP: aydınlık yanak/koyu burun veya tersi boyunca işaret değiştirmeden iz sürer
+    pts_p, mx_p, sc_p = _dp_track_contour(np.maximum(gx_signed, 0.0), eye_forbid, row_specs, thr)
+    pts_n, mx_n, sc_n = _dp_track_contour(np.maximum(-gx_signed, 0.0), eye_forbid, row_specs, thr)
+    if len(pts_p) >= MIN_MATCHES and (len(pts_n) < MIN_MATCHES or sc_p >= sc_n):
+        pts_list, model_x = pts_p, mx_p
+    else:
+        pts_list, model_x = pts_n, mx_n
     if len(pts_list) < MIN_MATCHES:
         return None
     pts = np.asarray(pts_list)

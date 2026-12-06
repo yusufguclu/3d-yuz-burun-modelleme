@@ -307,17 +307,22 @@ def estimate_camera_solvepnp(
     proj, _ = cv2.projectPoints(obj_pts, rvec, tvec, K, dist)
     err = float(np.mean(np.linalg.norm(proj.reshape(-1, 2) - img_pts, axis=1)))
     R, _ = cv2.Rodrigues(rvec)
+    R_f32 = R.astype(np.float32)
+    yaw_d, pitch_d = _view_yaw_pitch(R_f32)
+    is_front = (("front" in view_id.lower() or view_id == "0") or abs(yaw_d) < 15.0) and abs(pitch_d) < 18.0
 
     return CameraView(
         view_id=view_id,
         image_rgb=image_rgb,
-        R=R.astype(np.float32),
+        R=R_f32,
         t=tvec.reshape(3).astype(np.float32),
         f=f,
         cx=cx,
         cy=cy,
         reproj_error_px=err,
-        is_front=("front" in view_id.lower() or view_id == "0"),
+        is_front=is_front,
+        yaw_deg=yaw_d,
+        pitch_deg=pitch_d,
     )
 
 
@@ -347,34 +352,63 @@ def compute_person_and_hair_masks(
         res = seg.segment(mp_img)
 
     cat = np.squeeze(res.category_mask.numpy_view())
+    cat_sw = cv2.resize(cat, (sw, sh), interpolation=cv2.INTER_NEAREST) if cat.shape[:2] != (sh, sw) else cat.copy()
+
+    # Uzak veya kalabalık kadrajda baş/üst gövde kırpımında segmentasyonu ikinci kez netleştir
+    head_frac = 1.0
+    head_bin = ((cat_sw == 1) | (cat_sw == 3)).astype(np.uint8)
+    n_cc, _, st_cc, _ = cv2.connectedComponentsWithStats(head_bin, 8)
+    if n_cc > 1:
+        main_id = 1 + int(np.argmax(st_cc[1:, cv2.CC_STAT_AREA]))
+        hx0, hy0, hw, hh, area = [int(v) for v in st_cc[main_id]]
+        head_frac = max(hh / float(sh), hw / float(sw))
+        if area >= 80 and hh / float(sh) < 0.58 and hw / float(sw) < 0.58 and max(h, w) > 512:
+            sx_img, sy_img = w / float(sw), h / float(sh)
+            pad_x = max(48, int(round(0.65 * hw * sx_img)))
+            pad_top = max(48, int(round(0.50 * hh * sy_img)))
+            pad_bot = max(64, int(round(0.85 * hh * sy_img)))
+            cx0 = max(0, int(round(hx0 * sx_img)) - pad_x)
+            cy0 = max(0, int(round(hy0 * sy_img)) - pad_top)
+            cx1 = min(w, int(round((hx0 + hw) * sx_img)) + pad_x)
+            cy1 = min(h, int(round((hy0 + hh) * sy_img)) + pad_bot)
+            cw_r, ch_r = cx1 - cx0, cy1 - cy0
+            if cw_r >= 128 and ch_r >= 128 and (cw_r < int(0.88 * w) or ch_r < int(0.88 * h)):
+                crop = image_rgb[cy0:cy1, cx0:cx1]
+                if max(ch_r, cw_r) > 512:
+                    sc_c = 512.0 / float(max(ch_r, cw_r))
+                    crop_seg = cv2.resize(crop, (max(1, int(round(cw_r * sc_c))), max(1, int(round(ch_r * sc_c)))), interpolation=cv2.INTER_AREA)
+                else:
+                    crop_seg = np.ascontiguousarray(crop)
+                mp_crop = mp.Image(image_format=mp.ImageFormat.SRGB, data=crop_seg)
+                with _SEGMENTER_LOCK:
+                    res_c = seg.segment(mp_crop)
+                cat_c = np.squeeze(res_c.category_mask.numpy_view())
+                sx0, sy0 = max(0, int(round(cx0 * sw / float(w)))), max(0, int(round(cy0 * sh / float(h))))
+                sx1, sy1 = min(sw, int(round(cx1 * sw / float(w)))), min(sh, int(round(cy1 * sh / float(h))))
+                if sx1 > sx0 and sy1 > sy0:
+                    cat_c_sw = cv2.resize(cat_c, (sx1 - sx0, sy1 - sy0), interpolation=cv2.INTER_NEAREST)
+                    if int((cat_c_sw == 3).sum()) >= 30:
+                        cat_sw[sy0:sy1, sx0:sx1] = cat_c_sw
+
     # Kategoriler: 0=arka plan, 1=saç, 2=vücut teni, 3=yüz teni, 4=kıyafet, 5=diğer
     if exclude_hair_from_skin:
-        person = ((cat == 2) | (cat == 3)).astype(np.uint8) * 255
+        person = ((cat_sw == 2) | (cat_sw == 3)).astype(np.uint8) * 255
     else:
-        person = ((cat == 1) | (cat == 2) | (cat == 3)).astype(np.uint8) * 255
-    hair = (cat == 1).astype(np.uint8) * 255
+        person = ((cat_sw == 1) | (cat_sw == 2) | (cat_sw == 3)).astype(np.uint8) * 255
+    hair = (cat_sw == 1).astype(np.uint8) * 255
 
     hair_color: np.ndarray | None = None
-    hair_cat = cat == 1
+    hair_cat = cat_sw == 1
     if np.count_nonzero(hair_cat) >= 150:
-        if hair_cat.shape != (sh, sw):
-            hair_resized = cv2.resize(hair, (sw, sh), interpolation=cv2.INTER_NEAREST) > 127
-            hair_color = np.median(seg_rgb[hair_resized], axis=0).astype(np.float32)
-        else:
-            hair_color = np.median(seg_rgb[hair_cat], axis=0).astype(np.float32)
-
-    if person.shape[:2] != (sh, sw):
-        person = cv2.resize(person, (sw, sh), interpolation=cv2.INTER_NEAREST)
-        hair = cv2.resize(hair, (sw, sh), interpolation=cv2.INTER_NEAREST)
+        hair_color = np.median(seg_rgb[hair_cat], axis=0).astype(np.float32)
 
     if erode_px > 0:
-        er_s = max(1, int(round(erode_px * (max(sh, sw) / float(max(h, w))))))
+        head_scale = min(1.0, max(0.5, head_frac / 0.45))
+        er_s = max(1, int(round(erode_px * head_scale * (max(sh, sw) / float(max(h, w))))))
         kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (er_s * 2 + 1, er_s * 2 + 1))
         person = cv2.erode(person, kernel, iterations=1)
         # Kıyafet (yaka) ve arka plan sınırından geri çek ki yaka kenarı boyna taşmasın
-        non_bg_clothes = ((cat != 0) & (cat != 4) & (cat != 5)).astype(np.uint8) * 255
-        if non_bg_clothes.shape[:2] != (sh, sw):
-            non_bg_clothes = cv2.resize(non_bg_clothes, (sw, sh), interpolation=cv2.INTER_NEAREST)
+        non_bg_clothes = ((cat_sw != 0) & (cat_sw != 4) & (cat_sw != 5)).astype(np.uint8) * 255
         k_size = max(5, er_s * 2 + 3)
         k_collar = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k_size, k_size))
         non_bg_clothes = cv2.erode(non_bg_clothes, k_collar, iterations=1)
@@ -557,10 +591,15 @@ def _select_best_front_idx(views: list[CameraView]) -> int:
     """Pozlama eşitlemesi ve göz küreleri için en net, en düz ön görünüm indeksini seçer."""
     front_indices = [i for i, v in enumerate(views) if v.is_front]
     if not front_indices:
-        return 0
+        return min(
+            range(len(views)),
+            key=lambda i: abs(float(views[i].yaw_deg)) + 1.5 * abs(float(views[i].pitch_deg)),
+        )
     return max(
         front_indices,
-        key=lambda i: float(views[i].quality_weight) / (1.0 + abs(float(views[i].yaw_deg)) / 10.0),
+        key=lambda i: float(views[i].quality_weight) / (
+            1.0 + abs(float(views[i].yaw_deg)) / 10.0 + 1.5 * abs(float(views[i].pitch_deg)) / 10.0
+        ),
     )
 
 
@@ -589,7 +628,7 @@ def _match_exposure_to_front(
             ref_ov = ref_num[overlap] / np.clip(ref_w[overlap, None], 1e-4, None)
             ref_mean = np.median(ref_ov, axis=0)
             cur_mean = np.median(c[overlap], axis=0)
-            gain = np.clip(ref_mean / np.clip(cur_mean, 10.0, 255.0), 0.72, 1.38)
+            gain = np.clip(ref_mean / np.clip(cur_mean, 10.0, 255.0), 0.65, 1.48)
             adj = np.clip(c * gain[None, :], 0.0, 255.0)
         else:
             adj = c
@@ -1186,7 +1225,7 @@ def _blend_multiview_cuda(
                     ref_ov = ref_num_tex[overlap] / _torch.clamp(ref_w_tex[overlap, None], min=1e-4)
                     ref_mean = _torch.median(ref_ov, dim=0).values
                     cur_mean = _torch.median(c_cur[overlap], dim=0).values
-                    gain = _torch.clamp(ref_mean / _torch.clamp(cur_mean, min=10.0, max=255.0), 0.72, 1.38)
+                    gain = _torch.clamp(ref_mean / _torch.clamp(cur_mean, min=10.0, max=255.0), 0.65, 1.48)
                     adj = _torch.clamp(c_cur * gain[None, :], 0.0, 255.0)
 
                     # Düşük frekanslı bölgesel ışık/gölge dengelemesi (yüz gözeneklerini korur)
@@ -1509,8 +1548,10 @@ def _camera_view_from_dict(view: View, img_rgb: np.ndarray, cam_dict: dict[str, 
         cx *= sx
         cy *= sy
 
-    is_front = bool(cam_dict.get("is_front", view.slot == "front" or (view.yaw is not None and abs(view.yaw) < 15.0)))
     yaw_d, pitch_d = _view_yaw_pitch(R)
+    is_front = bool(
+        cam_dict.get("is_front", view.slot == "front" or (view.yaw is not None and abs(view.yaw) < 15.0))
+    ) and abs(pitch_d) < 18.0
     base_id = str(cam_dict.get("view_id") or view.slot or f"view_{view.index}")
     view_id = f"{base_id}_f{view.index}" if view.kind == "frame" and f"#{view.index}" not in base_id else base_id
     return CameraView(
@@ -1753,7 +1794,7 @@ def bake_texture(views: list[View], geometry: Geometry, ctx: Context) -> Texture
             )
             if cam_view is not None:
                 cam_view.yaw_deg, cam_view.pitch_deg = _view_yaw_pitch(cam_view.R)
-                if v.slot == "front" or (v.yaw is not None and abs(v.yaw) < 15.0):
+                if (v.slot == "front" or (v.yaw is not None and abs(v.yaw) < 15.0)) and abs(cam_view.pitch_deg) < 18.0:
                     cam_view.is_front = True
 
         # ±90° profil fotoğrafı (veya yüz noktası bulunamayan siluet adayları) için siluet kamerasını kullan
@@ -1774,6 +1815,8 @@ def bake_texture(views: list[View], geometry: Geometry, ctx: Context) -> Texture
         err_w = 1.0 / (1.0 + (float(cam_view.reproj_error_px) / 14.0) ** 2)
         sh = _view_sharpness(v)
         sharp_w = float(np.clip(sh / med_sharp, 0.70, 1.35)) if (med_sharp > 0.0 and sh > 0.0) else 1.0
+        if 0.0 < sh < 45.0:
+            sharp_w *= max(0.45, sh / 45.0)
         cam_view.quality_weight = float(kind_w * err_w * sharp_w)
 
         if segmenter is not None:

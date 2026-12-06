@@ -142,6 +142,48 @@ def analyze_image(rgb: np.ndarray, slot_hint: str | None = None) -> dict:
         return out
 
     face = faces[0]
+    x0, y0, x1, y1 = face.bbox
+    face_h = y1 - y0
+    if face_h < 0.30 and max(h, w) > 512:
+        # Uzak çekim: yüzü dolgulu kırpıp daha yüksek çözünürlükte landmark yeniden bul
+        pad_x = max(0.28 * (x1 - x0), 0.16 * face_h * (h / float(max(1, w))))
+        cx0 = max(0, int(np.floor((x0 - pad_x) * w)))
+        cy0 = max(0, int(np.floor((y0 - 0.48 * face_h) * h)))
+        cx1 = min(w, int(np.ceil((x1 + pad_x) * w)))
+        cy1 = min(h, int(np.ceil((y1 + 0.38 * face_h) * h)))
+        cw, ch = cx1 - cx0, cy1 - cy0
+        if cw >= 120 and ch >= 120 and (cw < int(0.85 * w) or ch < int(0.85 * h)):
+            crop_hi, _ = resize_max_side(rgb[cy0:cy1, cx0:cx1], 1024)
+            refined = landmarks.detect(crop_hi)
+            if refined:
+                target_xy = np.array([
+                    ((x0 + x1) * 0.5 * w - cx0) / float(cw),
+                    ((y0 + y1) * 0.5 * h - cy0) / float(ch),
+                ])
+                ref = min(
+                    refined,
+                    key=lambda r: float(np.linalg.norm(
+                        np.array([(r.bbox[0] + r.bbox[2]) * 0.5, (r.bbox[1] + r.bbox[3]) * 0.5]) - target_xy
+                    )),
+                )
+                lm = ref.landmarks.copy()
+                lm[:, 0] = (cx0 + lm[:, 0] * cw) / float(w)
+                lm[:, 1] = (cy0 + lm[:, 1] * ch) / float(h)
+                lm[:, 2] *= cw / float(w)
+                ntx, nty = float(lm[1, 0]), float(lm[1, 1])
+                if (x0 - 0.1) <= ntx <= (x1 + 0.1) and (y0 - 0.1) <= nty <= (y1 + 0.1):
+                    ref.landmarks = lm
+                    ref.bbox = (
+                        float(lm[:, 0].min()),
+                        float(lm[:, 1].min()),
+                        float(lm[:, 0].max()),
+                        float(lm[:, 1].max()),
+                    )
+                    face = ref
+                    x0, y0, x1, y1 = face.bbox
+                    face_h = y1 - y0
+                    out["metrics"]["landmark_zoom"] = True
+
     out["face_found"] = True
     out["_face"] = face  # akış için; JSON'a girmez, çağıran çıkarır
     if len(faces) > 1:

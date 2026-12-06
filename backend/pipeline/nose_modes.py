@@ -14,7 +14,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
-N_MODES = 50
+N_MODES = 60
 LAMBDA_ALPHA = 2.0        # mm² / α² (öncül)
 W_PROFILE = 1.3
 W_LANDMARK = 1.0
@@ -44,80 +44,94 @@ def apply(verts: np.ndarray, modes: NoseModes, alpha: np.ndarray) -> np.ndarray:
     return out
 
 
-def _project_cam(cam: dict, X: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    R, t = np.asarray(cam["R"]), np.asarray(cam["t"])
-    pc = X @ R.T + t
-    return cam["f"] * pc[:, :2] / pc[:, 2:3] + np.array([cam["cx"], cam["cy"]]), pc[:, 2]
-
-
 def fit(verts: np.ndarray, modes: NoseModes, profiles: list, landmark_views: list, flame,
         iters: int = 6, row_tol_px: float = 2.5) -> tuple[np.ndarray, dict]:
     """α'yı oturtur. profiles: [(ProfileObs, ProfileCamera, (y0, y1) burun bandı satırları)];
-    landmark_views: [(cam dict, pts_px (478, 2))] (oturtma kameraları). Döner: (α, rapor)."""
+    landmark_views: [(cam dict, pts_px (478, 2), ...)] (oturtma kameraları). Döner: (α, rapor)."""
+    import torch
+    from . import nose_contour
+
     K = len(modes.sigma)
     alpha = np.zeros(K)
     lmk_f = flame.faces_np[flame.lmk.faces]
     lmk_b = flame.lmk.bary
     nose_l = np.flatnonzero(flame.lmk.is_nose)
     nose_set = {int(v): i for i, v in enumerate(modes.vertices)}
-    eps = 1e-4
+    edges = nose_contour.local_edges(flame.faces_np, modes.vertices, len(verts))
+    v_n0 = flame.vertex_normals(torch.from_numpy(verts.astype(np.float32))[None])[0].cpu().numpy()
+    ln = (v_n0[lmk_f[nose_l]] * lmk_b[nose_l][..., None]).sum(1)
+    ln /= np.clip(np.linalg.norm(ln, axis=1, keepdims=True), 1e-8, None)
+
     report = {}
     for it in range(iters + 1):
         v = apply(verts, modes, alpha)
-        rows, rhs = [], []
+        A_blocks, b_blocks = [], []
         prof_res, prof_w = [], []
         for obs, cam, (y0, y1) in profiles:
             w_obs = float(getattr(obs, "weight", 1.0))
             w_p = np.sqrt(W_PROFILE * w_obs)
-            pv = cam.project(v[modes.vertices])
+            pv, J_v = nose_contour.jac_profile(cam, v[modes.vertices])
             img = obs.contour[(obs.contour[:, 1] >= y0) & (obs.contour[:, 1] <= y1) & ~obs.border]
-            for x, y in img:
-                near = np.flatnonzero(np.abs(pv[:, 1] - y) < row_tol_px)
-                if not len(near):
-                    continue
-                j = near[np.argmax(pv[near, 0] * obs.direction)]       # bu satırdaki siluet köşesi
-                r_mm = (x - pv[j, 0]) * obs.direction * cam.mm_per_px
-                prof_res.append(r_mm)
-                prof_w.append(w_obs)
-                if it == iters:
-                    continue
-                vid = modes.vertices[j]
-                X0 = v[vid][None]
-                p0 = cam.project(X0)[0, 0]
-                dx = np.array([(cam.project(X0 + eps * modes.basis[k, j][None])[0, 0] - p0) / eps for k in range(K)])
-                rows.append(w_p * dx * obs.direction * cam.mm_per_px)
-                rhs.append(w_p * r_mm)
-        lmk_res = []
-        for cam, pts in landmark_views:
-            P = (v[lmk_f[nose_l]] * lmk_b[nose_l][..., None]).sum(1)
-            p0, z = _project_cam(cam, P)
-            mm = z / cam["f"] * 1000.0
-            r = (pts[flame.lmk.mp_ids[nose_l]] - p0) * mm[:, None]
-            lmk_res.extend(np.linalg.norm(r, axis=1).tolist())
+            if not len(img):
+                continue
+            ok, mx, a, b, s_r, k_r = nose_contour.rows(pv, edges, img[:, 1], obs.direction)
+            if not ok.any():
+                continue
+            img_ok = img[ok]
+            a, b, s_r, k_r = a[ok], b[ok], s_r[ok], k_r[ok]
+            r_mm = (img_ok[:, 0] - mx[ok]) * obs.direction * cam.mm_per_px
+            prof_res.extend(r_mm.tolist())
+            prof_w.extend([w_obs] * len(r_mm))
             if it == iters:
                 continue
-            for li, l in enumerate(nose_l):
-                tri = lmk_f[l]
-                J = np.zeros((2, K))
-                for corner, b in zip(tri, lmk_b[l]):
+            ga, gb = nose_contour.grads(J_v, a, b, s_r, k_r)
+            dx_alpha = (
+                np.einsum("mc,kmc->mk", ga, modes.basis[:, a, :])
+                + np.einsum("mc,kmc->mk", gb, modes.basis[:, b, :])
+            )
+            A_blocks.append(w_p * dx_alpha * obs.direction * cam.mm_per_px)
+            b_blocks.append(w_p * r_mm)
+
+        lmk_res, lmk_w = [], []
+        for item in landmark_views:
+            cam, pts = item[0], item[1]
+            kind = item[2] if len(item) >= 3 else "image"
+            P = (v[lmk_f[nose_l]] * lmk_b[nose_l][..., None]).sum(1)
+            lw = nose_contour.landmark_weights(cam, P, ln, kind=kind)
+            vis_idx = np.flatnonzero(lw > 0)
+            if not len(vis_idx):
+                continue
+            p0, Jl, z = nose_contour.jac_cam(cam, P)
+            mm = z / cam["f"] * 1000.0
+            r = (pts[flame.lmk.mp_ids[nose_l]] - p0) * mm[:, None]
+            lmk_res.extend(np.linalg.norm(r[vis_idx], axis=1).tolist())
+            lmk_w.extend(lw[vis_idx].tolist())
+            if it == iters:
+                continue
+            for li in vis_idx:
+                l = nose_l[li]
+                wl = np.sqrt(W_LANDMARK * float(lw[li]))
+                J_lk = np.zeros((2, K), dtype=np.float64)
+                for corner, bc in zip(lmk_f[l], lmk_b[l]):
                     j = nose_set.get(int(corner))
-                    if j is None:
-                        continue
-                    for k in range(K):
-                        d = (_project_cam(cam, (P[li] + eps * b * modes.basis[k, j])[None])[0][0] - p0[li]) / eps
-                        J[:, k] += d
-                for a_ in range(2):
-                    rows.append(np.sqrt(W_LANDMARK) * J[a_] * mm[li])
-                    rhs.append(np.sqrt(W_LANDMARK) * r[li, a_])
+                    if j is not None:
+                        J_lk += bc * (Jl[li] @ modes.basis[:, j, :].T)
+                if J_lk.any():
+                    A_blocks.append(wl * J_lk * mm[li])
+                    b_blocks.append(wl * r[li])
+
         w_sum = float(np.sum(prof_w)) if prof_w else 0.0
-        report[f"iter{it}"] = {"profile_mm_mean": float(np.average(np.abs(prof_res), weights=prof_w)) if w_sum > 0 else None,
-                               "profile_mm_signed": float(np.average(prof_res, weights=prof_w)) if w_sum > 0 else None,
-                               "landmark_mm_mean": float(np.mean(lmk_res)) if lmk_res else None,
-                               "alpha_norm": float(np.linalg.norm(alpha))}
-        if it == iters or not rows:
+        lw_sum = float(np.sum(lmk_w)) if lmk_w else 0.0
+        report[f"iter{it}"] = {
+            "profile_mm_mean": float(np.average(np.abs(prof_res), weights=prof_w)) if w_sum > 0 else None,
+            "profile_mm_signed": float(np.average(prof_res, weights=prof_w)) if w_sum > 0 else None,
+            "landmark_mm_mean": float(np.average(lmk_res, weights=lmk_w)) if lw_sum > 0 else None,
+            "alpha_norm": float(np.linalg.norm(alpha)),
+        }
+        if it == iters or not A_blocks:
             break
-        A = np.asarray(rows)
-        b = np.asarray(rhs)
+        A = np.vstack(A_blocks)
+        b = np.concatenate(b_blocks)
         # Gauss-Newton: (AᵀA + λI) Δ = Aᵀ b − λ α
         delta = np.linalg.solve(A.T @ A + LAMBDA_ALPHA * np.eye(K), A.T @ b - LAMBDA_ALPHA * alpha)
         alpha = np.clip(alpha + delta, -ALPHA_MAX, ALPHA_MAX)
