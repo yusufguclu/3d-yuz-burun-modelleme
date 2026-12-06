@@ -8,7 +8,7 @@ Telefonla çekilmiş ön ve ±45° fotoğraflardan kişiye özgü, dokulu FLAME 
 ## Değişmez kurallar
 - Düz JavaScript (ES modülleri). TypeScript, React, yeni npm bağımlılığı YOK. `three/addons/*` serbest. Kütüphaneler npm'den, CDN yok.
 - Arayüz metinleri Türkçe, teknik olmayan dil. Büyük, net kontroller (hekim + hasta birlikte bakar).
-- `data/`, `outputs/` ve herhangi bir yüz fotoğrafı/videosu: ASLA açma, okuma, listeleme. Kişisel veri.
+- `data/`, `outputs/`, `workspace/saved/` (yüklü modeller) ve herhangi bir yüz fotoğrafı/videosu: ASLA açma, okuma, listeleme. Kişisel veri.
 - Her görev sonunda `npm run build` hatasız olmalı. Değişiklikleri dosya dosya kısaca özetle.
 - Motor (`src/engine/`) UI'dan bağımsız saf JS/Three.js kalır; UI (Alpine) motoru yalnız public metotlarla çağırır.
 - Motora Alpine reaktif nesnesi verme: `Alpine.raw(...)` ile ham nesne ver.
@@ -23,7 +23,8 @@ Telefonla çekilmiş ön ve ±45° fotoğraflardan kişiye özgü, dokulu FLAME 
 ## Dosya haritası
 - `index.html` — tüm ekranlar (Alpine `x-data="app"`): yükleme ekranı ve editör.
 - `src/main.js` — Alpine `app`: ekran durumu, yükleme/kronometre, araç değerleri, geçmiş, dışa aktarma.
-- `src/api.js` — arka uç istemcisi (`check`, `reconstruct`, `purge`, `outputPath`). Mock modu `?mock`.
+- `src/api.js` — arka uç istemcisi (`check`, `reconstruct`, `purge`, `outputPath`; yüklü modeller: `listModels`, `updateModel`, `uploadThumb`, `deleteModel`). Hata nesnesinde `status` (HTTP kodu) bulunur. Mock modu `?mock` (yüklü model listesi boş).
+- `src/library.js` — yüklü modeller sayfasının saf yardımcıları: `formatSavedDate`, `changeLabel`, `savedResult`, `clearScenarioStorage`, `createSerialQueue`. Testi `src/library.test.js`: `TZ=Europe/Istanbul node --test src/library.test.js` (bağımlılık yok, derlemeye girmez).
 - `src/config.js` — `MOCK_API`.
 - `src/engine/scene.js` — `Viewer`: sahne, ışık, kamera, `loadGLB`, `loadPlaceholder`, `setView(name)`, `setLayout('split'|'curtain'|'single')`, `setCurtainPosition(fraction)`, `comparisonPasses()`, `setFraming(target, radius, view?, animate?)`, `setDifferenceMap(enabled)`, `setPhotoComparison(stage, calibration)`, `setPhotoWireframe(enabled)`, `clearPhotoComparison()`, `renderNextFrame()`, `info()`. `model` = sonrası, `beforeModel` = öncesi (asla deforme edilmez); `headMesh` ve `beforeHeadMesh` ana mesh'ler.
 - `src/engine/photoCamera.js` — OpenCV kalibrasyonundan Three.js kamerası ve fotoğraf üzerinde 2B çapa izdüşümleri.
@@ -33,7 +34,7 @@ Telefonla çekilmiş ön ve ±45° fotoğraflardan kişiye özgü, dokulu FLAME 
 - `src/modelExport.js` — GLB, OBJ, PNG ve değişiklik JSON'u dışa aktarma.
 - `src/pafta.js` — bağımsız sahnede altı görünüm çifti, A4 yatay PNG/PDF pafta.
 - `src/engine/noseTools.js` — `NoseDeformer(mesh, toolsConfig, vertexMap?, noseMask?, modelAnchors?, flameAnchors?)`: `apply(values)` (her seferinde orijinalden hesaplar), `reset()`, `getChanges()`, `verify()` (ölçüm ve korunan noktaların yanında `max_dönüş`, `ters_dönen`).
-- `vite.config.js` — `publicDir: '../assets'`; `/api` ve `/outputs` → `VITE_API_TARGET` (varsayılan `http://127.0.0.1:8000`). `server.host` yalnız `VITE_HOST=1` ise açık.
+- `vite.config.js` — `publicDir: '../assets'`; `/api`, `/outputs` ve `/saved` → `VITE_API_TARGET` (varsayılan `http://127.0.0.1:8000`). `server.host` yalnız `VITE_HOST=1` ise açık.
 - `../assets/` (ortak, repo kökünde):
   - `flame_base.glb` / `.obj` — FLAME ortalama kafası (UV ve doku yok).
   - `nose_tools.json` — araç tanımları (panel buradan üretilir). `direction_from` iki çapadan yönü, `region.ramp` çizgisel artışı ve `region.tube` sabit eksen ağırlığını tanımlar. `midline_from` yüz orta hattını, `centerline` düzeltilecek burun eksenini belirler.
@@ -54,9 +55,14 @@ Korunan noktalar: glabella ve labrale_superius hiçbir araçta 0.1 mm'den fazla 
 | Uç | Girdi | Çıktı |
 |---|---|---|
 | POST /api/check | tek dosya (`file`) | `{slot, yaw, warnings, face_found, preview?}` — `preview`: fotoğrafın EXIF'i düzeltilmiş JPEG kopyası (data URL, uzun kenar ≤ 1280). Tarayıcı açamazsa (Chrome/Edge'de HEIC) küçük resim ve fotoğraf karşılaştırması bunu kullanır |
-| POST /api/reconstruct | `files` (herhangi sıra), ops. `manual_slots` JSON | `{model_id, model_url, model_json_url?, stage_times, warnings, anchors?}` |
+| POST /api/reconstruct | `files` (herhangi sıra), ops. `manual_slots` JSON | `{model_id, model_url, model_json_url?, stage_times, warnings, anchors?, saved}` — `saved: true` ise model yüklü modellere kopyalandı (aynı `model_id`) |
 | GET /outputs/{id}/… | — | model.glb, model.obj + .mtl + texture.png, model.json |
-| POST /api/purge | — | tüm yüklenen/üretilen veriyi siler |
+| GET /api/models | — | `{models: [{id, name, created_at, updated_at, nose_values, change_count, model_url, model_json_url, thumb_url}]}`, yeniden eskiye; `thumb_url` yoksa `null` |
+| PUT /api/models/{id} | JSON `{name?, nose_values?}` | güncel kayıt (ad 1–60 karakter; sıfır değerler atılır) |
+| PUT /api/models/{id}/thumb | `file` (JPEG, ≤ 300 KB) | `{ok: true}` |
+| DELETE /api/models/{id} | — | `{ok: true}`; bilinmeyen ya da geçersiz kimlik 404 |
+| GET /saved/{id}/… | — | model.glb, model.json, thumb.jpg (yüklü model) |
+| POST /api/purge | — | tüm yüklenen/üretilen veriyi ve yüklü modelleri siler |
 400 yanıtında `{"detail": "..."}` aynen kullanıcıya gösterilir. Yuvalar: front, right_45, left_45, right_90, left_90, video. Formatlar: jpg, jpeg, png, heic, heif, webp, mp4, mov.
 
 `model.json` içindeki `cameras.<yuva>` kaydı `{R, t, f, cx, cy, width, height, reproj_error_px}` alanlarını içerir. Yuvalar `front`, `left_45`, `right_45` ve varsa `right_90`, `left_90` olur. Model koordinatları GLB'deki FLAME metre koordinatlarıdır. OpenCV uzayı `Xc = R·X + t` (3×3 `R`, üç bileşenli `t`), +X sağ, +Y aşağı, +Z ileri. Sol üst başlangıçlı piksel izdüşümü `u = f·Xc.x/Xc.z + cx`, `v = f·Xc.y/Xc.z + cy`. `width` ve `height`, EXIF yönü düzeltilmiş ve küçültülmüş fotoğrafın piksel boyutlarıdır. `reproj_error_px` ortalama yeniden izdüşüm hatasıdır.
