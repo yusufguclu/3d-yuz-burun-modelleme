@@ -30,9 +30,17 @@ MIN_MATCHES = 12
 MAX_SIDE = 1600          # kenar arama bu çözünürlükte (uzun kenar)
 
 
+TIP_EXT = 0.25         # V2: kenar satırları uçtan bu kadar (kök–uç boyunun oranı) aşağı uzar
 DP_SIGMA_MM = 2.5      # kenarın model konturundan beklenen sapması (öncül)
 DP_JUMP = 0.15         # satırdan satıra 1 px yana kaymanın cezası (kenar gücü birimi)
 DP_MAX_STEP = 3        # satır başına en çok bu kadar px yana kayabilir
+DP_SWITCH = 1.0        # çizgi boyunca kenar yönünün değişme cezası (kenar gücü birimi)
+
+
+def _tip_ext() -> float:
+    from . import nose_contour
+
+    return TIP_EXT if nose_contour.edge_dp() else 0.0
 
 
 def _dp_chain(gx: np.ndarray, row_x: dict, d: int, half: int, g_ref: float, mmpp: float):
@@ -54,31 +62,36 @@ def _dp_chain(gx: np.ndarray, row_x: dict, d: int, half: int, g_ref: float, mmpp
         xs = np.round(row_x[y] + offs).astype(int)
         okx = (xs >= 0) & (xs < gx.shape[1]) & (0 <= y < gx.shape[0])
         G[i, okx] = gx[y, xs[okx]] * d / g_ref          # dışa doğru işaretli gradyan
-    best = None
-    for pol in (1.0, -1.0):
-        E = np.maximum(0.0, pol * G)
-        U = E - prior
-        acc = U[0].copy()
-        back = np.zeros((len(ys), len(offs)), np.int64)
-        for i in range(1, len(ys)):
-            cand = np.full((2 * DP_MAX_STEP + 1, len(offs)), -np.inf)
-            for k, st in enumerate(range(-DP_MAX_STEP, DP_MAX_STEP + 1)):
-                src = np.arange(len(offs)) - st
-                ok = (src >= 0) & (src < len(offs))
-                cand[k, ok] = acc[src[ok]] - DP_JUMP * abs(st)
-            kbest = np.argmax(cand, 0)
-            back[i] = np.arange(len(offs)) - (kbest - DP_MAX_STEP)
-            acc = cand[kbest, np.arange(len(offs))] + U[i]
-        j = int(np.argmax(acc))
-        total = float(acc[j])
-        path = [j]
-        for i in range(len(ys) - 1, 0, -1):
-            j = int(back[i, j])
-            path.append(j)
-        path = path[::-1]
-        if best is None or total > best[0]:
-            best = (total, pol, path, E)
-    _, pol, path, E = best
+    # Durum = (kenar yönü, kayma). Yön çizgi boyunca değişebilir (sırtta yanak karşısında koyu→açık,
+    # uç altında burun deliği gölgesi açık→koyu gibi) ama her değişim DP_SWITCH kadar cezalıdır.
+    n = len(offs)
+    E2 = np.stack([np.maximum(0.0, G), np.maximum(0.0, -G)], 1)       # (rows, 2, n)
+    U = E2 - prior[None, None, :]
+    acc = U[0].copy()                                                   # (2, n)
+    back = np.zeros((len(ys), 2, n, 2), np.int64)                       # önceki (yön, kayma)
+    for i in range(1, len(ys)):
+        new_acc = np.full((2, n), -np.inf)
+        for p_to in range(2):
+            for p_from in range(2):
+                pen = 0.0 if p_to == p_from else DP_SWITCH
+                for st in range(-DP_MAX_STEP, DP_MAX_STEP + 1):
+                    src = np.arange(n) - st
+                    ok = (src >= 0) & (src < n)
+                    val = np.full(n, -np.inf)
+                    val[ok] = acc[p_from, src[ok]] - DP_JUMP * abs(st) - pen
+                    better = val > new_acc[p_to]
+                    new_acc[p_to, better] = val[better]
+                    back[i, p_to, better, 0] = p_from
+                    back[i, p_to, better, 1] = src[better]
+        acc = new_acc + U[i]
+    p, j = np.unravel_index(int(np.argmax(acc)), acc.shape)
+    path, pols = [int(j)], [int(p)]
+    for i in range(len(ys) - 1, 0, -1):
+        p, j = back[i, p, j]
+        path.append(int(j))
+        pols.append(int(p))
+    path, pols = path[::-1], pols[::-1]
+    E = np.stack([E2[i, pols[i]] for i in range(len(ys))])
     pts, model_x = [], []
     for i, (y, j) in enumerate(zip(ys, path)):
         if E[i, j] < EDGE_REL_THR:
@@ -123,6 +136,11 @@ def side_contour(view_id: str, rgb: np.ndarray, cam: dict, verts: np.ndarray, no
     gx = np.abs(cv2.Scharr(gray.astype(np.float32), cv2.CV_32F, 1, 0))
     half = max(4, int(round(SEARCH_FRAC * fh)))
     y0, y1 = int(math.ceil(min(p_nas[1], p_tip[1]))), int(math.floor(max(p_nas[1], p_tip[1])))
+    # uç löbülü uç noktasının ALTINA da uzanır (uç → kolumella). Satırlar uçta kesilirse löbülün alt yarısı
+    # veri almaz ve uç yalnız üstten itilir: basık/küt uç. TIP_EXT × (kök–uç boyu) kadar aşağı uzatılır.
+    ext = _tip_ext()
+    if ext > 0:
+        y1 = int(math.floor(max(p_nas[1], p_tip[1]) + ext * abs(p_tip[1] - p_nas[1])))
     roi = gx[max(0, y0):min(gx.shape[0], y1 + 1)]
     if roi.size == 0:
         return None
@@ -138,8 +156,13 @@ def side_contour(view_id: str, rgb: np.ndarray, cam: dict, verts: np.ndarray, no
             row_x = {int(y): float(x) for y, x, o in zip(ys, xs, ok) if o}
     pts, model_x = [], []
     if row_x is not None and nose_contour.edge_dp():
-        gxs = cv2.Scharr(gray.astype(np.float32), cv2.CV_32F, 1, 0)
-        pts, model_x = _dp_chain(gxs, row_x, d, half, float(np.percentile(roi, 95)), pcam.mm_per_px)
+        # Konum için yalnız YATAY süzgeç + [-1, 0, 1] türev: 2B bulanıklık (ikili süzgeç, Scharr'ın 3 satırı)
+        # dışbükey uçta komşu satırları karıştırıp kenarı içeri kaydırıyordu (sentetik: uçta −0,7…−0,9 mm).
+        raw = cv2.cvtColor(img, cv2.COLOR_RGB2GRAY).astype(np.float32)
+        raw = cv2.GaussianBlur(raw, (7, 1), 1.2)
+        gxs = cv2.Sobel(raw, cv2.CV_32F, 1, 0, ksize=1)
+        roi_s = np.abs(gxs[max(0, y0):min(gxs.shape[0], y1 + 1)])
+        pts, model_x = _dp_chain(gxs, row_x, d, half, float(np.percentile(roi_s, 95)), pcam.mm_per_px)
     for y in ([] if pts else range(y0, y1 + 1)):
         if row_x is not None:
             if y not in row_x:

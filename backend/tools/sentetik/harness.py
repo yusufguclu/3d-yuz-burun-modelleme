@@ -66,10 +66,10 @@ nose._static.cache_clear() if hasattr(nose._static, "cache_clear") else None
 nose._static = lambda: (NIDX[NW > 0.0], FACE_IDX, {k: int(v) for k, v in ANC.items()})
 
 
-def gt_head(hump_mm, tip_mm, droop_mm=0.0):
+def gt_head(hump_mm, tip_mm, droop_mm=0.0, tip_sigma=0.007):
     P = V0[NIDX]; rh, tip = V0[ANC["rhinion"]], V0[ANC["pronasale"]]
     gh = np.exp(-((P[:, 1] - rh[1]) ** 2) / (2 * 0.007 ** 2) - (P[:, 0] ** 2) / (2 * 0.008 ** 2))
-    gt = np.exp(-((P - tip) ** 2).sum(1) / (2 * 0.007 ** 2))
+    gt = np.exp(-((P - tip) ** 2).sum(1) / (2 * tip_sigma ** 2))
     D = N0[NIDX] * (hump_mm * gh + tip_mm * gt)[:, None] * 1e-3
     D[:, 1] -= droop_mm * 1e-3 * gt
     V = V0.copy(); V[NIDX] += NW[:, None] * D
@@ -152,9 +152,9 @@ def landmarks_px(Vlmk, cam, rng, noise=1.5):
     return L
 
 
-def make_case(hump, tip, attenuation=0.48, side_yaw=62.0, side_face=False, seed=0, clutter=True):
+def make_case(hump, tip, attenuation=0.48, side_yaw=62.0, side_face=False, seed=0, clutter=True, droop=0.0, tip_sigma=0.007):
     rng = np.random.default_rng(seed)
-    Vgt = gt_head(hump, tip)
+    Vgt = gt_head(hump, tip, droop, tip_sigma)
     Vfit = V0 + attenuation * (Vgt - V0)       # oturtmanın ortalamaya çektiği kafa
     Vlm = V0 + 0.5 * (Vgt - V0)                # MediaPipe noktaları da ortalamaya yatkın
     views, cams = [], []
