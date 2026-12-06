@@ -544,14 +544,20 @@ def _sample_view_colors_and_weights(
 
     # Alt boyun / yaka çizgisinde sürekli z-rampalı yumuşak sönümleme (basamak/zikzak ve ense kolyesi yok)
     pv_neck = pos[vis_idx]
-    neck_low = -0.120 + 0.036 * np.clip((-0.005 - pv_neck[:, 2]) / 0.050, 0.0, 1.0)
+    submental_drop = (
+        0.015
+        * np.clip((pv_neck[:, 2] - (-0.010)) / 0.020, 0.0, 1.0)
+        * np.clip((0.058 - np.abs(pv_neck[:, 0])) / 0.016, 0.0, 1.0)
+    )
+    neck_low = -0.120 - submental_drop + 0.036 * np.clip((-0.005 - pv_neck[:, 2]) / 0.050, 0.0, 1.0)
     neck_fade = np.clip((pv_neck[:, 1] - neck_low) / 0.022, 0.0, 1.0)
     if view.pitch_deg > 12.0:
         grazing_chin = 1.0
     else:
+        chin_or_neck = (pv_neck[:, 1] < -0.102) | ((pv_neck[:, 1] < -0.070) & (nrm[vis_idx, 1] < -0.22))
         grazing_chin = np.where(
-            pv_neck[:, 1] < -0.098,
-            np.clip((ndotv[vis_idx] - 0.06) / 0.16, 0.0, 1.0),
+            chin_or_neck,
+            np.clip((ndotv[vis_idx] - 0.22) / 0.20, 0.0, 1.0),
             1.0,
         )
     # 90° profil fotoğrafları kaş/göz/burun önü bölgesinde çift kenar yapmasın: yalnız yanak/kulak/faul için kullan
@@ -826,6 +832,144 @@ def _synthesize_scalp_texture(pos: np.ndarray, base_color: np.ndarray) -> np.nda
     return np.clip(base_color[None, :] * mod[:, None] + 1.5 * grain[:, None], 0.0, 255.0).astype(np.float32)
 
 
+def _solve_harmonic_roi(img_roi: np.ndarray, known_roi: np.ndarray) -> np.ndarray:
+    """Bölgesel çene altı deliğinde S-0 sınır sürekliliği sağlayan 6 katmanlı harmonik çözücü."""
+    levels_img = [img_roi.astype(np.float32)]
+    levels_msk = [known_roi.astype(bool)]
+    cur_i, cur_m = levels_img[0], levels_msk[0]
+    for _ in range(5):
+        nh, nw = max(4, cur_i.shape[0] // 2), max(4, cur_i.shape[1] // 2)
+        num = cv2.resize(np.where(cur_m[:, :, None], cur_i, 0.0), (nw, nh), interpolation=cv2.INTER_AREA)
+        den = cv2.resize(cur_m.astype(np.float32), (nw, nh), interpolation=cv2.INTER_AREA)
+        nxt_m = den > 0.25
+        nxt_i = np.zeros((nh, nw, 3), dtype=np.float32)
+        nxt_i[nxt_m] = num[nxt_m] / den[nxt_m, None]
+        fill_c = np.median(nxt_i[nxt_m], axis=0) if np.any(nxt_m) else np.array([120.0, 90.0, 75.0], dtype=np.float32)
+        nxt_i[~nxt_m] = fill_c
+        levels_img.append(nxt_i)
+        levels_msk.append(nxt_m)
+        cur_i, cur_m = nxt_i, nxt_m
+
+    k4 = np.array([[0.0, 0.25, 0.0], [0.25, 0.0, 0.25], [0.0, 0.25, 0.0]], dtype=np.float32)
+    cur = levels_img[-1].copy()
+    iters_per_lvl = [18, 30, 50, 80, 120, 160]
+    for lvl in range(len(levels_img) - 1, -1, -1):
+        ref = levels_img[lvl]
+        msk = levels_msk[lvl]
+        if lvl < len(levels_img) - 1:
+            cur = cv2.resize(cur, (ref.shape[1], ref.shape[0]), interpolation=cv2.INTER_LINEAR)
+        cur[msk] = ref[msk]
+        unk = ~msk
+        if not np.any(unk):
+            continue
+        n_it = iters_per_lvl[min(lvl, len(iters_per_lvl) - 1)]
+        for _ in range(n_it):
+            nxt = cv2.filter2D(cur, -1, k4, borderType=cv2.BORDER_REPLICATE)
+            cur[unk] = nxt[unk]
+    return np.clip(cur, 0.0, 255.0)
+
+
+def _synthesize_chin_hf_patches(
+    hf_src: np.ndarray,
+    low_src: np.ndarray,
+    harm_low: np.ndarray,
+    donor_mask: np.ndarray,
+    fill_mask: np.ndarray,
+    patch_size: int = 44,
+    stride: int = 20,
+    uv_scale: float = 1.0,
+) -> np.ndarray:
+    """Eğme/izbara oluşmadan aynalı Hann pencereli sert çene dokusu (sakal/gözenek) aktarımı."""
+    rh, rw = hf_src.shape[:2]
+    half = patch_size // 2
+    if half < 2 or rh <= patch_size or rw <= patch_size:
+        return np.zeros_like(hf_src)
+
+    don_f = donor_mask.astype(np.float32)
+    cov = cv2.boxFilter(don_f, -1, (patch_size, patch_size), normalize=True, borderType=cv2.BORDER_CONSTANT)
+
+    hf_abs = np.max(np.abs(hf_src), axis=2) * don_f
+    hf_max_local = cv2.dilate(hf_abs, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (patch_size, patch_size)))
+    hf_sq_mean = cv2.boxFilter(hf_abs * hf_abs, -1, (patch_size, patch_size), normalize=True, borderType=cv2.BORDER_CONSTANT)
+    hf_rms_local = np.sqrt(np.maximum(hf_sq_mean, 0.0))
+
+    cand_step = max(2, int(round(6.0 * uv_scale)))
+    cand_ys = np.arange(half, rh - half, cand_step, dtype=np.int32)
+    cand_xs = np.arange(half, rw - half, cand_step, dtype=np.int32)
+    if len(cand_ys) == 0 or len(cand_xs) == 0:
+        return np.zeros_like(hf_src)
+    cy_grid, cx_grid = np.meshgrid(cand_ys, cand_xs, indexing="ij")
+    cy_all = cy_grid.ravel()
+    cx_all = cx_grid.ravel()
+
+    ratio_ok = hf_max_local[cy_all, cx_all] <= 4.8 * np.maximum(hf_rms_local[cy_all, cx_all], 5.0)
+    valid_c = (cov[cy_all, cx_all] >= 0.94) & ratio_ok
+    if np.count_nonzero(valid_c) < 12:
+        valid_c = cov[cy_all, cx_all] >= 0.85
+    if np.count_nonzero(valid_c) < 4:
+        valid_c = cov[cy_all, cx_all] >= 0.45
+    cy_c = cy_all[valid_c]
+    cx_c = cx_all[valid_c]
+    if len(cy_c) == 0:
+        return np.zeros_like(hf_src)
+
+    cand_col = low_src[cy_c, cx_c]
+    u1d = np.sin(np.pi * (np.arange(patch_size, dtype=np.float32) + 0.5) / float(patch_size))
+    win2d = (u1d[:, None] * u1d[None, :]).astype(np.float32)
+
+    out_hf = np.zeros_like(hf_src, dtype=np.float32)
+    out_w2 = np.zeros((rh, rw), dtype=np.float32)
+
+    jitter = max(1, int(round(5.0 * uv_scale)))
+    edge_pad = max(1, jitter + 1)
+    ys_base = list(range(-half + edge_pad, rh - edge_pad, max(2, stride)))
+    xs_base = list(range(-half + edge_pad, rw - edge_pad, max(2, stride)))
+    used_counts = np.zeros(len(cy_c), dtype=np.int32)
+    rng = np.random.default_rng(107)
+
+    for ty_b in ys_base:
+        for tx_b in xs_base:
+            ty0 = int(ty_b + rng.integers(-jitter, jitter + 1))
+            tx0 = int(tx_b + rng.integers(-jitter, jitter + 1))
+            ty1 = ty0 + patch_size
+            tx1 = tx0 + patch_size
+            oy0, oy1 = max(0, ty0), min(rh, ty1)
+            ox0, ox1 = max(0, tx0), min(rw, tx1)
+            if oy1 <= oy0 or ox1 <= ox0:
+                continue
+            if not np.any(fill_mask[oy0:oy1, ox0:ox1]):
+                continue
+
+            py_c = int(np.clip((oy0 + oy1) // 2, 0, rh - 1))
+            px_c = int(np.clip((ox0 + ox1) // 2, 0, rw - 1))
+            tgt_col = harm_low[py_c, px_c]
+
+            d_col = np.linalg.norm(cand_col - tgt_col[None, :], axis=1)
+            d_spa = np.hypot(cy_c - py_c, cx_c - px_c)
+            score = d_col * 4.5 + (d_spa / max(uv_scale, 0.25)) * 0.25 + used_counts * 10.0
+            k_top = min(6, len(cy_c))
+            top_idx = np.argpartition(score, k_top - 1)[:k_top]
+            best_idx = int(rng.choice(top_idx))
+            used_counts[best_idx] += 1
+            sy_c, sx_c = int(cy_c[best_idx]), int(cx_c[best_idx])
+            sy0_d, sx0_d = sy_c - half, sx_c - half
+
+            patch_full = hf_src[sy0_d:sy0_d + patch_size, sx0_d:sx0_d + patch_size]
+            if rng.random() < 0.5:
+                patch_full = patch_full[:, ::-1]
+
+            wy0, wy1 = oy0 - ty0, oy1 - ty0
+            wx0, wx1 = ox0 - tx0, ox1 - tx0
+            patch_hf = patch_full[wy0:wy1, wx0:wx1]
+            w_sub = win2d[wy0:wy1, wx0:wx1]
+            out_hf[oy0:oy1, ox0:ox1] += patch_hf * w_sub[:, :, None]
+            out_w2[oy0:oy1, ox0:ox1] += w_sub * w_sub
+
+    valid_w = out_w2 > 1e-4
+    out_hf[valid_w] /= np.sqrt(out_w2[valid_w, None])
+    return out_hf
+
+
 def _fill_unseen_and_dilate(
     tex: np.ndarray,
     seen_mask: np.ndarray,
@@ -839,12 +983,43 @@ def _fill_unseen_and_dilate(
     eyelid_mask: np.ndarray | None = None,
 ) -> np.ndarray:
     """Görülmeyen alanları temiz kenarla doldurur, boyun/çene-altı dikişini eşitler, saçlı deriyi gölgeler ve 8 px genişletir."""
-    # Görünürlük/yaka/boğaz sınırındaki karanlık kenar saçaklarını temizle (çene altı sakalı 3x3 ile koru)
-    clean_face = (cv2.erode(seen_mask.astype(np.uint8), np.ones((3, 3), dtype=np.uint8), iterations=1) > 0) & uv_island_mask
-    clean_neck = (cv2.erode(seen_mask.astype(np.uint8), np.ones((5, 5), dtype=np.uint8), iterations=1) > 0) & uv_island_mask
-    is_lower_tex = pos[:, 1] < -0.100
+    h_uv, w_uv = tex.shape[:2]
+    uv_scale = max(0.25, float(h_uv) / 2048.0)
+
+    # Görünürlük/yaka/çene-altı sınırındaki karanlık/arka-plan saçaklarını elips çekirdekle temizle
+    el3 = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3))
+    el5 = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5))
+    rim_k = max(3, int(round(11.0 * uv_scale)) | 1)
+    el_rim = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (rim_k, rim_k))
+
+    clean_face = (cv2.erode(seen_mask.astype(np.uint8), el3, iterations=1) > 0) & uv_island_mask
+    clean_neck = (cv2.erode(seen_mask.astype(np.uint8), el5, iterations=1) > 0) & uv_island_mask
+    clean_rim = (cv2.erode(seen_mask.astype(np.uint8), el_rim, iterations=1) > 0) & uv_island_mask
+    is_lower_tex = pos[:, 1] < -0.105
+    is_chin_rim = (pos[:, 1] < -0.076) & (pos[:, 1] >= -0.115) & (pos[:, 2] > 0.002) & (np.abs(pos[:, 0]) < 0.056)
     clean_known = clean_face.copy()
     clean_known[rc.py[is_lower_tex], rc.px[is_lower_tex]] = clean_neck[rc.py[is_lower_tex], rc.px[is_lower_tex]]
+    clean_known[rc.py[is_chin_rim], rc.px[is_chin_rim]] = clean_rim[rc.py[is_chin_rim], rc.px[is_chin_rim]]
+
+    # Çene altı sınırındaki aşırı koyu gölge bandı veya sakal arkasından sızan parlak duvar saçaklarını buda
+    raw_lum = 0.299 * tex[:, :, 0] + 0.587 * tex[:, :, 1] + 0.114 * tex[:, :, 2]
+    blur_lum = cv2.GaussianBlur(raw_lum, (0, 0), sigmaX=max(1.0, 2.5 * uv_scale), sigmaY=max(1.0, 2.5 * uv_scale))
+    chin_over_sel = clean_known[rc.py, rc.px] & (pos[:, 1] >= -0.100) & (pos[:, 1] <= -0.080) & (np.abs(pos[:, 0]) < 0.054) & (pos[:, 2] > 0.004)
+    if np.count_nonzero(chin_over_sel) >= 150:
+        med_over = float(np.median(raw_lum[rc.py[chin_over_sel], rc.px[chin_over_sel]]))
+        d_from_hole = cv2.distanceTransform(clean_known.astype(np.uint8), cv2.DIST_L2, 5)
+        rim_tex = clean_known[rc.py, rc.px] & is_chin_rim & (d_from_hole[rc.py, rc.px] <= 20.0 * uv_scale)
+        if np.any(rim_tex):
+            rim_lum = raw_lum[rc.py[rim_tex], rc.px[rim_tex]]
+            rim_blur = blur_lum[rc.py[rim_tex], rc.px[rim_tex]]
+            bad_dark = rim_blur < max(36.0, 0.56 * med_over)
+            bad_bright = (med_over < 100.0) & (rim_lum > max(96.0, 1.32 * med_over))
+            bad_rim = bad_dark | bad_bright
+            if np.any(bad_rim):
+                bad_mask = np.zeros((h_uv, w_uv), dtype=bool)
+                bad_mask[rc.py[rim_tex][bad_rim], rc.px[rim_tex][bad_rim]] = True
+                bad_mask = cv2.dilate(bad_mask.astype(np.uint8), el5, iterations=1) > 0
+                clean_known[bad_mask] = False
     if np.count_nonzero(clean_known) < 1000:
         clean_known = seen_mask & uv_island_mask
 
@@ -868,56 +1043,110 @@ def _fill_unseen_and_dilate(
         else:
             neck_skin_color = np.array([195.0, 155.0, 135.0], dtype=np.float32)
 
-    # Tam çözünürlükte mesafe dönüşümü + en yakın bilinen piksel koordinatı (çene altı sakal/ten dokusu aktarımı için)
-    h_uv, w_uv = tex.shape[:2]
+    # Tam çözünürlükte mesafe dönüşümü (doku sınırında yumuşak geçiş için)
     unseen_u8 = (~clean_known).astype(np.uint8)
-    dist_full, lbl_full = cv2.distanceTransformWithLabels(unseen_u8, cv2.DIST_L2, 5, labelType=cv2.DIST_LABEL_PIXEL)
-    dist_full = np.minimum(dist_full, 400.0)
-    zy_known, zx_known = np.nonzero(clean_known)
+    dist_full = np.minimum(cv2.distanceTransform(unseen_u8, cv2.DIST_L2, 5), 400.0)
 
-    # Çene altındaki görülmemiş alanda yuvarlak koyu lekeyi önle: yalnızca çene altı bölgesinde (-0.098..-0.055) sakal/gözenek aktarımı
-    neck_low_pos = -0.120 + 0.036 * np.clip((-0.005 - pos[:, 2]) / 0.050, 0.0, 1.0)
-    if len(zy_known) > 0:
-        chin_unseen = (
-            (~clean_known[rc.py, rc.px])
-            & (pos[:, 1] >= -0.114)
-            & (pos[:, 1] < -0.055)
-            & (pos[:, 2] > -0.010)
-            & (np.abs(pos[:, 0]) < 0.048)
+    # Çene altındaki görülmemiş alanda harmonik ton devamlılığı + aynalı yama dokusu sentezi
+    submental_drop = (
+        0.010
+        * np.clip((pos[:, 2] - (-0.008)) / 0.020, 0.0, 1.0)
+        * np.clip((0.058 - np.abs(pos[:, 0])) / 0.016, 0.0, 1.0)
+    )
+    neck_low_pos = -0.120 - submental_drop + 0.036 * np.clip((-0.005 - pos[:, 2]) / 0.050, 0.0, 1.0)
+
+    chin_roi_tex = (pos[:, 1] >= -0.118) & (pos[:, 1] < -0.068) & (pos[:, 2] > -0.012) & (np.abs(pos[:, 0]) < 0.068)
+    chin_unseen = (
+        (~clean_known[rc.py, rc.px])
+        & (pos[:, 1] >= -0.116)
+        & (pos[:, 1] < -0.068)
+        & (pos[:, 2] > -0.012)
+        & (np.abs(pos[:, 0]) < 0.060)
+    )
+    if ear_mask is not None:
+        chin_unseen = chin_unseen & (ear_mask < 0.30)
+
+    if np.any(chin_unseen) and np.any(chin_roi_tex):
+        py_all, px_all = rc.py[chin_roi_tex], rc.px[chin_roi_tex]
+        py_f, px_f = rc.py[chin_unseen], rc.px[chin_unseen]
+        pad_roi = max(16, int(round(60.0 * uv_scale)))
+        ry0 = max(0, int(py_all.min()) - pad_roi)
+        ry1 = min(h_uv, int(py_all.max()) + pad_roi)
+        rx0 = max(0, int(px_all.min()) - pad_roi)
+        rx1 = min(w_uv, int(px_all.max()) + pad_roi)
+
+        fill_mask_roi = np.zeros((h_uv, w_uv), dtype=bool)
+        fill_mask_roi[py_f, px_f] = True
+        fill_roi = fill_mask_roi[ry0:ry1, rx0:rx1]
+
+        y3d_map = np.full((h_uv, w_uv), -0.08, dtype=np.float32)
+        y3d_map[rc.py, rc.px] = pos[:, 1]
+        y3d_roi = y3d_map[ry0:ry1, rx0:rx1]
+
+        known_harm = clean_known[ry0:ry1, rx0:rx1]
+        known_upper = known_harm & (y3d_roi >= -0.103)
+        if np.count_nonzero(known_upper) < max(80, int(500 * uv_scale * uv_scale)):
+            known_upper = known_harm
+
+        img_roi = out[ry0:ry1, rx0:rx1].copy()
+        harm_raw_full = _solve_harmonic_roi(img_roi, known_harm)
+        harm_raw_up = _solve_harmonic_roi(img_roi, known_upper)
+
+        sig_low = max(2.0, 7.0 * uv_scale)
+        k_f = known_harm.astype(np.float32)
+        den = np.maximum(cv2.GaussianBlur(k_f, (0, 0), sigmaX=sig_low, sigmaY=sig_low), 1e-4)
+        low_known = cv2.GaussianBlur(img_roi * k_f[:, :, None], (0, 0), sigmaX=sig_low, sigmaY=sig_low) / den[:, :, None]
+
+        harm_low_full = _solve_harmonic_roi(low_known, known_harm)
+        harm_low_up = _solve_harmonic_roi(low_known, known_upper)
+
+        t_jaw = np.clip((-0.101 - y3d_roi) / 0.008, 0.0, 1.0)
+        t_jaw = t_jaw * t_jaw * (3.0 - 2.0 * t_jaw)
+        harm_raw = harm_raw_up * (1.0 - t_jaw[:, :, None]) + harm_raw_full * t_jaw[:, :, None]
+        harm_low = harm_low_up * (1.0 - t_jaw[:, :, None]) + harm_low_full * t_jaw[:, :, None]
+
+        hf_src = (img_roi - low_known) * k_f[:, :, None]
+        donor_tex = (
+            seen_texels
+            & (pos[:, 1] >= -0.108)
+            & (pos[:, 1] < -0.077)
+            & (pos[:, 2] > -0.008)
+            & (np.abs(pos[:, 0]) < 0.068)
         )
-        if ear_mask is not None:
-            chin_unseen = chin_unseen & (ear_mask < 0.30)
-        if np.any(chin_unseen):
-            kf = clean_known.astype(np.float32)
-            k_blur = np.maximum(cv2.GaussianBlur(kf, (0, 0), sigmaX=7.0, sigmaY=7.0), 1e-4)
-            low_known = cv2.GaussianBlur(out * kf[:, :, None], (0, 0), sigmaX=7.0, sigmaY=7.0) / k_blur[:, :, None]
-            hf_known = (out - low_known) * kf[:, :, None]
+        don_roi = np.zeros((h_uv, w_uv), dtype=bool)
+        don_roi[rc.py[donor_tex], rc.px[donor_tex]] = True
+        don_sub = cv2.erode(don_roi[ry0:ry1, rx0:rx1].astype(np.uint8), el3, iterations=1) > 0
+        patch_sz = max(12, int(round(44.0 * uv_scale)) & ~1)
+        patch_st = max(6, int(round(20.0 * uv_scale)))
+        if np.count_nonzero(don_sub) >= max(60, int(300 * uv_scale * uv_scale)):
+            hf_synth = _synthesize_chin_hf_patches(
+                hf_src, low_known, harm_low, don_sub, fill_roi,
+                patch_size=patch_sz, stride=patch_st, uv_scale=uv_scale,
+            )
+        else:
+            hf_synth = np.zeros_like(img_roi)
 
-            py_f = rc.py[chin_unseen]
-            px_f = rc.px[chin_unseen]
-            d_f = dist_full[py_f, px_f]
-            lbl_idx = np.clip(lbl_full[py_f, px_f] - 1, 0, len(zy_known) - 1)
-            qy = zy_known[lbl_idx]
-            qx = zx_known[lbl_idx]
-            dy = (qy - py_f).astype(np.float32)
-            dx = (qx - px_f).astype(np.float32)
-            norm = np.maximum(np.hypot(dy, dx), 1.0)
-            # Üçgen dalga derinliğiyle (4..26 px) gerçek sakal/ten dokusundan yansıma al (tekrar çizgisi yapmaz)
-            step = 4.0 + np.abs(((d_f * 0.85) % 44.0) - 22.0)
-            ry = np.clip(np.rint(qy + (dy / norm) * step).astype(np.int32), 0, h_uv - 1)
-            rx = np.clip(np.rint(qx + (dx / norm) * step).astype(np.int32), 0, w_uv - 1)
-            ok_r = clean_known[ry, rx]
-            sy = np.where(ok_r, ry, qy)
-            sx = np.where(ok_r, rx, qx)
+        d_hole = cv2.distanceTransform((~known_harm).astype(np.uint8), cv2.DIST_L2, 5)[py_f - ry0, px_f - rx0]
+        t_fe = np.clip(d_hole / max(3.0, 12.0 * uv_scale), 0.0, 1.0)
+        fade_in = t_fe * t_fe * (3.0 - 2.0 * t_fe)
 
-            fade_in = np.clip(d_f / 10.0, 0.0, 1.0)
-            fade_out = np.clip((65.0 - d_f) / 30.0, 0.0, 1.0)
-            y_soft = np.clip((pos[chin_unseen, 1] - (-0.114)) / 0.012, 0.0, 1.0)
-            tone_lift = (0.45 * fade_in * fade_out * y_soft)[:, None]
-            cur_chin = out[py_f, px_f]
-            lifted = cur_chin * (1.0 - tone_lift) + low_known[sy, sx] * tone_lift
-            detail_w = (fade_in * fade_out * y_soft)[:, None]
-            out[py_f, px_f] = np.clip(lifted + hf_known[sy, sx] * detail_w, 0.0, 255.0)
+        lifted = (
+            harm_raw[py_f - ry0, px_f - rx0] * (1.0 - fade_in[:, None])
+            + harm_low[py_f - ry0, px_f - rx0] * fade_in[:, None]
+        )
+        detail = hf_synth[py_f - ry0, px_f - rx0] * (fade_in * 1.10)[:, None]
+        out[py_f, px_f] = np.clip(lifted + detail, 0.0, 255.0)
+
+    # Sakal kıllarını koruyup sadece çıplak alt boğazdaki tek açılı parlama bantlarını yumuşat
+    neck_lum_ref = float(0.299 * neck_skin_color[0] + 0.587 * neck_skin_color[1] + 0.114 * neck_skin_color[2])
+    throat_bare = (pos[:, 1] < -0.101) & (pos[:, 2] > -0.025) & (np.abs(pos[:, 0]) < 0.058)
+    if np.any(throat_bare):
+        tb_col = out[rc.py[throat_bare], rc.px[throat_bare]]
+        tb_lum = 0.299 * tb_col[:, 0] + 0.587 * tb_col[:, 1] + 0.114 * tb_col[:, 2]
+        is_bare_skin = np.clip((tb_lum - 0.80 * neck_lum_ref) / max(0.20 * neck_lum_ref, 8.0), 0.0, 1.0)
+        t_tb = np.clip((-0.101 - pos[throat_bare, 1]) / 0.015, 0.0, 1.0)
+        t_tb = (t_tb * t_tb * (3.0 - 2.0 * t_tb)) * is_bare_skin
+        out[rc.py[throat_bare], rc.px[throat_bare]] = tb_col * (1.0 - t_tb[:, None]) + neck_skin_color[None, :] * t_tb[:, None]
 
     # Görülmemiş üst/arka kulak kenarlarına şakak saçının koyu inpaint sızmasını tırtıksız UV kulak maskesiyle temizle.
     if ear_mask is not None:
@@ -1082,7 +1311,12 @@ def _blend_multiview_cuda(
         if ear_mask is not None:
             ear_t = _torch.from_numpy(ear_mask).to(dev, non_blocking=True)
             face_core_w_all = face_core_w_all * (1.0 - _torch.clamp((ear_t - 0.35) / 0.55, 0.0, 1.0))
-        neck_low_all = -0.120 + 0.036 * _torch.clamp((-0.005 - pos_t[:, 2]) / 0.050, 0.0, 1.0)
+        submental_all = (
+            0.015
+            * _torch.clamp((pos_t[:, 2] - (-0.010)) / 0.020, 0.0, 1.0)
+            * _torch.clamp((0.058 - _torch.abs(pos_t[:, 0])) / 0.016, 0.0, 1.0)
+        )
+        neck_low_all = -0.120 - submental_all + 0.036 * _torch.clamp((-0.005 - pos_t[:, 2]) / 0.050, 0.0, 1.0)
         neck_fade_all = _torch.clamp((pos_t[:, 1] - neck_low_all) / 0.022, 0.0, 1.0)
         prof_lat_all = _torch.maximum(
             _torch.clamp((_torch.abs(pos_t[:, 0]) - 0.058) / 0.020, 0.0, 1.0),
@@ -1194,9 +1428,10 @@ def _blend_multiview_cuda(
             if view.pitch_deg > 12.0:
                 grazing_chin = 1.0
             else:
+                chin_or_neck = (pos_t[vis_idx, 1] < -0.102) | ((pos_t[vis_idx, 1] < -0.070) & (nrm_t[vis_idx, 1] < -0.22))
                 grazing_chin = _torch.where(
-                    pos_t[vis_idx, 1] < -0.098,
-                    _torch.clamp((ndotv[vis_idx] - 0.06) / 0.16, 0.0, 1.0),
+                    chin_or_neck,
+                    _torch.clamp((ndotv[vis_idx] - 0.22) / 0.20, 0.0, 1.0),
                     1.0,
                 )
             w_vis = w_vis * neck_fade_all[vis_idx] * grazing_chin * float(view.quality_weight)
@@ -1266,11 +1501,7 @@ def _blend_multiview_cuda(
 
         total_w_img = _torch.zeros((texture_size, texture_size), device=dev, dtype=_torch.float32)
         total_w_img[py_t, px_t] = w_sum_tex
-        chin_mask_t = (pos_t[:, 1] > -0.096) & (pos_t[:, 1] < -0.068) & (pos_t[:, 2] > 0.012) & (_torch.abs(pos_t[:, 0]) < 0.048)
-        thresh_tex = _torch.where(chin_mask_t, 0.002, 0.020)
-        thresh_img = _torch.full((texture_size, texture_size), 0.020, device=dev, dtype=_torch.float32)
-        thresh_img[py_t, px_t] = thresh_tex
-        seen_mask_t = total_w_img > thresh_img
+        seen_mask_t = total_w_img > 0.015
         if int(_torch.count_nonzero(seen_mask_t).item()) < 1000:
             seen_mask_t = total_w_img > 1e-4
 
@@ -1437,10 +1668,7 @@ def blend_multiview_texture(
             uv_weights.append(w_img)
 
         total_w = np.sum(uv_weights, axis=0)
-        chin_mask = (pos[:, 1] > -0.096) & (pos[:, 1] < -0.068) & (pos[:, 2] > 0.012) & (np.abs(pos[:, 0]) < 0.048)
-        thresh_img = np.full((texture_size, texture_size), 0.020, dtype=np.float32)
-        thresh_img[rc.py, rc.px] = np.where(chin_mask, 0.002, 0.020)
-        seen_mask = total_w > thresh_img
+        seen_mask = total_w > 0.015
         if np.count_nonzero(seen_mask) < 1000:
             seen_mask = total_w > 1e-4
 
