@@ -45,7 +45,7 @@ ITERS = 3               # en çok yeniden doğrusallaştırma sayısı
 CONV_MM = 0.1           # δ iki yineleme arasında bundan az değişirse yakınsadı sayılır (~¼ px)
 SIL_NDOTV = 0.25        # |n·v| bundan küçük köşe siluet adayıdır
 MIN_IOU_GAIN = 0.002    # alın üstü ortalama IoU kazancı bundan azsa uygulanmaz
-MAX_LAP_MM = 3.0        # uygulanan yer değiştirmenin Laplace'ı bundan büyükse uygulanmaz (buruşma)
+MAX_LAP_MM = 3.0        # çözülen δ'nın Laplace'ı (w'siz) bundan büyükse uygulanmaz (buruşma)
 MIN_YAW_SPREAD = 25.0   # en az iki görünümün yaw farkı (derece)
 EDGE_PX = 2             # siluet köşesinin izdüşümü model maskesinin kenarına bu kadar yakın olmalı (px)
 _W_MIN = 0.05           # bu ağırlığın altındaki köşeler veri vermez
@@ -254,11 +254,15 @@ def inflate_scalp(verts: np.ndarray, faces: np.ndarray, obs: list[HeadObs]) -> t
     """Kafa derisini gözlenen baş siluetine kadar dışa şişirir. Döner: (yeni köşeler (5023, 3), rapor).
 
     Kapılar: yaw'ları en az MIN_YAW_SPREAD farklı en az 2 görünüm yoksa, alın üstü ortalama IoU
-    kazancı MIN_IOU_GAIN'den azsa ya da Laplace MAX_LAP_MM'yi aşarsa giriş köşeleri aynen döner."""
+    kazancı MIN_IOU_GAIN'den azsa ya da çözülen alanın pürüzü lap_mm = max |L δ| (w'siz) MAX_LAP_MM'yi
+    aşarsa giriş köşeleri aynen döner. lap_applied_mm = max |L (w δ)| yalnız bilgi içindir: w kafa
+    derisi kenarında bir kenar boyunda 0'dan 1'e çıktığı için düzgün ama hacimli saçta da büyür.
+    applied False ise sayısal alanlar (max_mm, mean_mm, lap_mm, lap_applied_mm, iou_after) reddedilen
+    adayı anlatır, dönen köşeleri değil."""
     out = np.array(verts, copy=True)
     views = [o for o in obs if o.mask.any() and not o.mask.all()]
     rep = {"applied": False, "reason": "", "views": len(views), "iou_before": [], "iou_after": [],
-           "max_mm": 0.0, "mean_mm": 0.0, "lap_mm": 0.0}
+           "max_mm": 0.0, "mean_mm": 0.0, "lap_mm": 0.0, "lap_applied_mm": 0.0}
     if len(views) < 2 or _yaw_spread(views) < MIN_YAW_SPREAD:
         rep["reason"] = "en az iki farklı açıdan görünüm gerekli"
         return out, rep
@@ -318,7 +322,8 @@ def inflate_scalp(verts: np.ndarray, faces: np.ndarray, obs: list[HeadObs]) -> t
         rep["iou_after"].append(float(view.iou_top(model, p)))
     gain = float(np.mean(np.subtract(rep["iou_after"], rep["iou_before"])))
     rep.update(max_mm=float(disp.max() * 1000.0), mean_mm=float(disp.mean() * 1000.0),
-               lap_mm=float(np.abs(L @ disp).max() * 1000.0))
+               lap_mm=float(np.abs(L @ delta).max() * 1000.0),
+               lap_applied_mm=float(np.abs(L @ disp).max() * 1000.0))
     if gain < MIN_IOU_GAIN:
         rep["reason"] = f"alın üstü IoU kazancı yetersiz ({gain:.4f} < {MIN_IOU_GAIN})"
         return out, rep

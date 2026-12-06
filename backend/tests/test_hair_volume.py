@@ -7,7 +7,7 @@ import time
 import cv2
 import numpy as np
 
-from backend.pipeline import silhouette
+from backend.pipeline import hair_volume, silhouette
 from backend.pipeline.hair_volume import HeadObs, scalp_weights, smoothstep
 from backend.pipeline.hair_volume import inflate_scalp as _inflate_scalp
 from backend.pipeline.uv_cache import DEFAULT_BASE_OBJ, ROOT, compute_vertex_normals, load_obj_geometry
@@ -60,16 +60,18 @@ def _true_volume():
 
 
 def _add_side_curtains(o: HeadObs, V, width_px: int) -> None:
-    """Kulak köşelerinin bu görünümdeki en üst satırından görüntü altına kadar, baş maskesinin sol ve
-    sağ kenarına bitişik width_px genişliğinde dikdörtgenleri o.mask'e ekler (omuza inen uzun saç)."""
+    """Omuza inen uzun saç: kulak köşelerinin bu görünümdeki en üst satırından görüntü altına kadar,
+    maskesi olan her satırda baş maskesini o satırın en sol ve en sağ pikselinin ötesine width_px
+    uzatır (perde baş çizgisine satır satır yapışık; kulak üstünden de geçer)."""
     ears = np.concatenate([_MASKS["left_ear"], _MASKS["right_ear"]]).astype(np.int64)
     p, _ = _project(np.asarray(V)[ears], o.R, o.t, o.f, o.cx, o.cy)
     top = max(0, int(np.floor(p[:, 1].min())))
     width = o.mask.shape[1]
-    cols = np.flatnonzero(o.mask[top:].any(0))
-    x0, x1 = int(cols.min()), int(cols.max())
-    o.mask[top:, max(0, x0 - width_px):x0] = True
-    o.mask[top:, x1 + 1:min(width, x1 + 1 + width_px)] = True
+    for r in range(top, o.mask.shape[0]):
+        xs = np.flatnonzero(o.mask[r])
+        if len(xs):
+            o.mask[r, max(0, xs[0] - width_px):xs[0]] = True
+            o.mask[r, xs[-1] + 1:min(width, xs[-1] + 1 + width_px)] = True
 
 
 def inflate_scalp(verts, faces, obs):
@@ -79,7 +81,8 @@ def inflate_scalp(verts, faces, obs):
     ms = 1000.0 * (time.perf_counter() - t0)
     iou = " ".join(f"{a:.4f}->{b:.4f}" for a, b in zip(rep["iou_before"], rep["iou_after"]))
     print(f"  inflate_scalp {ms:.0f} ms | views={rep['views']} applied={rep['applied']} "
-          f"IoU {iou or '-'} | max {rep['max_mm']:.2f} mean {rep['mean_mm']:.2f} lap {rep['lap_mm']:.2f} mm"
+          f"IoU {iou or '-'} | max {rep['max_mm']:.2f} mean {rep['mean_mm']:.2f} lap {rep['lap_mm']:.2f} "
+          f"(w·δ {rep['lap_applied_mm']:.2f}) mm"
           + (f" | {rep['reason']}" if rep.get("reason") else ""))
     return V, rep
 
@@ -121,6 +124,25 @@ def test_long_hair_capped():                                  # odak 1
     disp = np.linalg.norm(V - V0, axis=1)
     assert rep["max_mm"] <= 35.0
     assert disp[V0[:, 1] < -0.02].max() <= 0.005
+    # perde çözücüye ulaşıyor: kulak hizası süzgeci kapatılınca kulak/ense bölgesi belirgin şişer,
+    # yani yukarıdaki sınırı koruyan HAIR_DATA_MIN_Y'dir
+    saved = hair_volume.HAIR_DATA_MIN_Y
+    try:
+        hair_volume.HAIR_DATA_MIN_Y = -1.0
+        V_off, _ = inflate_scalp(V0, F, obs)
+    finally:
+        hair_volume.HAIR_DATA_MIN_Y = saved
+    assert np.linalg.norm(V_off - V0, axis=1)[V0[:, 1] < -0.02].max() > 0.008
+
+
+def test_voluminous_hair_applied():
+    idx, w = scalp_weights()
+    d = 0.030 * smoothstep((V0[idx, 1] + 0.04) / 0.10)      # tepede 30 mm
+    V_true = V0.copy()
+    V_true[idx] += (w * d)[:, None] * N0[idx]
+    V, rep = inflate_scalp(V0, F, _obs(V_true, (0.0, 45.0, -45.0)))
+    assert rep["applied"] and rep["max_mm"] <= 35.0
+    assert all(a >= b for a, b in zip(rep["iou_after"], rep["iou_before"]))
 
 
 def test_needs_two_views():                                   # odak 5
