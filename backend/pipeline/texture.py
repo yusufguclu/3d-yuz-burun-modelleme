@@ -15,6 +15,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 import json
 import logging
+import os
 from pathlib import Path
 import pickle
 import threading
@@ -905,6 +906,28 @@ def _synthesize_scalp_texture(pos: np.ndarray, base_color: np.ndarray) -> np.nda
     return np.clip(base_color[None, :] * mod[:, None] + 1.5 * grain[:, None], 0.0, 255.0).astype(np.float32)
 
 
+# Gerçek saç kipinde sentetik saçın görülen kenardan tam ağırlığa çıktığı UV mesafesi (px, 2048² dokuda)
+FILL_RAMP_PX = 24.0
+
+
+def _scalp_fill_alpha(
+    a_tex: np.ndarray,
+    seen_texels: np.ndarray,
+    dist_px: np.ndarray,
+    buzzcut_scalp: bool,
+) -> np.ndarray:
+    """Sentetik kafa derisi boyasının texel başına ağırlığı [0, 1].
+
+    buzzcut kipinde tüm kafa derisi boyanır (`a_tex`). Gerçek saç kipinde görülen texel'de 0 (fotoğraf korunur);
+    görülen kenarın yakınında pull-push dolgusu kalır, uzaklaştıkça FILL_RAMP_PX içinde smoothstep ile `a_tex`'e çıkar.
+    """
+    if buzzcut_scalp:
+        return a_tex
+    t = np.clip(dist_px / FILL_RAMP_PX, 0.0, 1.0)
+    ramp = t * t * (3.0 - 2.0 * t)
+    return np.where(seen_texels, 0.0, a_tex * ramp).astype(np.float32)
+
+
 def _fill_unseen_and_dilate(
     tex: np.ndarray,
     seen_mask: np.ndarray,
@@ -916,8 +939,14 @@ def _fill_unseen_and_dilate(
     dilate_px: int = 8,
     ear_mask: np.ndarray | None = None,
     eyelid_mask: np.ndarray | None = None,
+    scalp_w: np.ndarray | None = None,
+    stats: dict | None = None,
 ) -> np.ndarray:
-    """Görülmeyen alanları temiz kenarla doldurur, boyun/çene-altı dikişini eşitler, saçlı deriyi gölgeler ve 8 px genişletir."""
+    """Görülmeyen alanları temiz kenarla doldurur, boyun/çene-altı dikişini eşitler, saçlı deriyi gölgeler ve 8 px genişletir.
+
+    `scalp_w` texel başına kafa derisi ağırlığıdır (verilmezse burada hesaplanır). `stats` verilirse
+    `scalp_photo_pct` (kafa derisinde fotoğrafın kaldığı texel yüzdesi) yazılır.
+    """
     # Görünürlük/yaka/boğaz sınırındaki karanlık kenar saçaklarını temizle (çene altı sakalı 3x3 ile koru)
     clean_face = (cv2.erode(seen_mask.astype(np.uint8), np.ones((3, 3), dtype=np.uint8), iterations=1) > 0) & uv_island_mask
     clean_neck = (cv2.erode(seen_mask.astype(np.uint8), np.ones((5, 5), dtype=np.uint8), iterations=1) > 0) & uv_island_mask
@@ -1061,8 +1090,19 @@ def _fill_unseen_and_dilate(
                     t_sc = np.where(is_sclera, np.clip((1.0 - d_hole_tex[rim_sel] / 7.5) * 0.85, 0.0, 0.85), 0.0)[:, None]
                     out[rc.py[rim_sel], rc.px[rim_sel]] = cur_rim * (1.0 - t_sc) + eye_skin[None, :] * t_sc
 
-    if buzzcut_scalp:
-        a_tex = _compute_smooth_scalp_weights(pos, ear_mask=ear_mask)
+    a_tex = scalp_w if scalp_w is not None else _compute_smooth_scalp_weights(pos, ear_mask=ear_mask)
+    # buzzcut: tüm kafa derisi sentetik; gerçek saç: yalnız hiçbir görünümün görmediği kafa derisi
+    alpha = _scalp_fill_alpha(a_tex, seen_texels, dist_full[rc.py, rc.px], buzzcut_scalp)
+    if not buzzcut_scalp:
+        # Görülen kafa derisinin medyanı: saçlıda saç tonu, kelde ten (görülmeyen tepe tenle dolar)
+        scalp_seen = seen_texels & (a_tex > 0.5)
+        if np.count_nonzero(scalp_seen) >= 200:
+            scalp_color = np.median(out[rc.py[scalp_seen], rc.px[scalp_seen]], axis=0).astype(np.float32)
+        elif hair_color_rgb is not None:
+            scalp_color = hair_color_rgb.astype(np.float32)
+        else:
+            scalp_color = np.array([62.0, 48.0, 40.0], dtype=np.float32)
+    else:
         if hair_color_rgb is not None:
             scalp_color = hair_color_rgb.astype(np.float32)
         else:
@@ -1083,10 +1123,16 @@ def _fill_unseen_and_dilate(
                 seen_hair_col = np.median(dark_hair, axis=0).astype(np.float32)
                 scalp_color = (0.65 * seen_hair_col + 0.35 * scalp_color).astype(np.float32)
 
-        # 3D uzayda sürekli ağırlığı doğrudan kullan (2D UV bulanıklaştırma dikişte zikzak üretmez)
-        scalp_rgb_tex = _synthesize_scalp_texture(pos, scalp_color)
-        base_tex = out[rc.py, rc.px]
-        out[rc.py, rc.px] = base_tex * (1.0 - a_tex[:, None]) + scalp_rgb_tex * a_tex[:, None]
+    # 3D uzayda sürekli ağırlığı doğrudan kullan (2D UV bulanıklaştırma dikişte zikzak üretmez)
+    scalp_rgb_tex = _synthesize_scalp_texture(pos, scalp_color)
+    base_tex = out[rc.py, rc.px]
+    out[rc.py, rc.px] = base_tex * (1.0 - alpha[:, None]) + scalp_rgb_tex * alpha[:, None]
+
+    if stats is not None:
+        on_scalp = a_tex > 0.5
+        stats["scalp_photo_pct"] = (
+            round(100.0 * float(np.mean(alpha[on_scalp] < 0.5)), 1) if np.any(on_scalp) else 0.0
+        )
 
     # UV adası dışını komşu ada kenar rengiyle 8 px genişlet, kalan boşlukları sıcak ten tonuyla doldur
     out_u8 = np.clip(out, 0, 255).astype(np.uint8)
@@ -1438,10 +1484,13 @@ def blend_multiview_texture(
     raster_cache: UVRasterCache | None = None,
     texture_size: int = 2048,
     use_multiband: bool = True,
-    buzzcut_scalp: bool = True,
+    buzzcut_scalp: bool = False,
     max_reproj_error_px: float = 45.0,
 ) -> tuple[np.ndarray, dict[str, Any]]:
-    """Çok açılı görünümlerden `texture_size × texture_size` sRGB ten dokusu üretir."""
+    """Çok açılı görünümlerden `texture_size × texture_size` sRGB ten dokusu üretir.
+
+    Varsayılan kafa derisinde fotoğraftaki saçtır; `buzzcut_scalp=True` eski kip (tüm kafa derisi sentetik kısa saç).
+    """
     if not views:
         raise ValueError("Doku üretimi için en az bir kamera görünümü gerekli.")
 
@@ -1541,6 +1590,7 @@ def blend_multiview_texture(
     hair_samples = [v.hair_color_rgb for v in filtered_views if v.hair_color_rgb is not None]
     avg_hair_color = np.median(np.stack(hair_samples, axis=0), axis=0) if hair_samples else None
 
+    fill_stats: dict[str, Any] = {}
     final_tex = _fill_unseen_and_dilate(
         tex=blended,
         seen_mask=seen_mask,
@@ -1552,6 +1602,8 @@ def blend_multiview_texture(
         dilate_px=8,
         ear_mask=ear_mask,
         eyelid_mask=eyelid_mask,
+        scalp_w=scalp_w,
+        stats=fill_stats,
     )
 
     stats = {
@@ -1559,6 +1611,8 @@ def blend_multiview_texture(
         "reproj_errors_px": {v.view_id: round(v.reproj_error_px, 2) for v in filtered_views},
         "coverage_pct": round(100.0 * float(np.count_nonzero(seen_mask[rc.py, rc.px])) / len(rc.py), 1),
         "accel": accel_mode,
+        "hair_mode": "buzzcut" if buzzcut_scalp else "photo",
+        "scalp_photo_pct": fill_stats["scalp_photo_pct"],
     }
     return final_tex, stats
 
@@ -1850,7 +1904,8 @@ def bake_texture(views: list[View], geometry: Geometry, ctx: Context) -> Texture
     if not tex_views_src:
         raise ValueError("Doku üretimi için uygun görüntü bulunamadı.")
 
-    buzzcut_scalp = bool(ctx.debug.get("buzzcut_scalp", True))
+    # Varsayılan kafa derisinde fotoğraftaki saç; BURUN_HAIR_TEXTURE=buzzcut eski kip (ctx.debug önceliklidir)
+    buzzcut_scalp = bool(ctx.debug.get("buzzcut_scalp", os.environ.get("BURUN_HAIR_TEXTURE") == "buzzcut"))
     texture_size = int(ctx.debug.get("texture_size", 2048))
     max_img_dim = int(ctx.debug.get("texture_max_img_dim", 2600))
 

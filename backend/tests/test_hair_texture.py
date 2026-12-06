@@ -110,6 +110,11 @@ def _lum(rgb: np.ndarray) -> np.ndarray:
     return 0.299 * rgb[..., 0] + 0.587 * rgb[..., 1] + 0.114 * rgb[..., 2]
 
 
+def _at(tex: np.ndarray, sel: np.ndarray) -> np.ndarray:
+    """Seçili texel'lerin dokudaki RGB'si."""
+    return tex[RC.py[sel], RC.px[sel]].astype(np.float32)
+
+
 _SKIPPED: list[str] = []  # atlanan denetimler; main() sonunda görünür yazılır, geçti sayılmaz
 
 
@@ -191,6 +196,58 @@ def test_hair_keep_torch_matches_numpy():
         diff = float(np.abs(got - ref).max())
         print(f"  hair_keep torch-numpy (buzzcut={buzzcut}): en büyük fark {diff:.2e}")
         assert diff <= 1e-5
+
+
+def test_scalp_shows_photo_hair():
+    """Gerçek saç kipinde önden görülen tepe fotoğraftaki çizgili saçı gösterir; buzzcut düz sentetik renk."""
+    sel = _front_scalp_sel(POS, NRM)
+    saved = texture._HAS_CUDA
+    try:
+        for cuda in _paths():
+            texture._HAS_CUDA = cuda
+            t_off, s_off = blend_multiview_texture(V0, [_synthetic_front_view(True)], buzzcut_scalp=False)
+            t_on, s_on = blend_multiview_texture(V0, [_synthetic_front_view(True)], buzzcut_scalp=True)
+            print(
+                f"  {'cuda' if cuda else 'cpu'}: scalp_photo_pct foto {s_off['scalp_photo_pct']} / buzzcut "
+                f"{s_on['scalp_photo_pct']}, tepe önü parlaklık std foto {_lum(_at(t_off, sel)).std():.1f} / "
+                f"buzzcut {_lum(_at(t_on, sel)).std():.1f}"
+            )
+            assert s_on["scalp_photo_pct"] <= 1.0
+            # Tek ön görünüm kafa derisinin (a > 0.5) ancak %18,9'unu görebilir (n·v > 0); kameraya bakan her texel
+            # görülse bile üst sınır %21,6. Ölçülen %7,9 (açı ağırlığı n·v³): eşik +5 puan
+            assert s_off["scalp_photo_pct"] >= s_on["scalp_photo_pct"] + 5.0
+            assert _lum(_at(t_off, sel)).std() > 12.0   # çizgili gerçek saç
+            assert _lum(_at(t_on, sel)).std() < 8.0     # eski kip: düz renk
+            assert s_off["hair_mode"] == "photo"
+    finally:
+        texture._HAS_CUDA = saved
+
+
+def test_unseen_back_filled_with_hair_tone():
+    saved = texture._HAS_CUDA
+    try:
+        for cuda in _paths():
+            texture._HAS_CUDA = cuda
+            t, _ = blend_multiview_texture(V0, [_synthetic_front_view(True)], buzzcut_scalp=False)
+            back = _lum(_at(t, _back_sel(POS))).mean()
+            print(f"  {'cuda' if cuda else 'cpu'}: görülmeyen kafa arkası ort. parlaklık {back:.1f}")
+            assert 25.0 <= back <= 90.0   # siyah değil, görülen saçın tonunda
+    finally:
+        texture._HAS_CUDA = saved
+
+
+def test_bald_head_fills_with_skin():
+    """Kel kafada görülmeyen tepe saç rengiyle değil kafa derisinde görülen tenle dolar (odak 2)."""
+    saved = texture._HAS_CUDA
+    try:
+        for cuda in _paths():
+            texture._HAS_CUDA = cuda
+            t, _ = blend_multiview_texture(V0, [_synthetic_front_view(False)], buzzcut_scalp=False)
+            back = _lum(_at(t, _back_sel(POS))).mean()
+            print(f"  {'cuda' if cuda else 'cpu'}: kel kafa arkası ort. parlaklık {back:.1f}")
+            assert back >= 140.0
+    finally:
+        texture._HAS_CUDA = saved
 
 
 def main():
