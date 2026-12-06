@@ -13,8 +13,9 @@ import { MEASUREMENTS, ModelMeasurements } from './engine/measurements.js'
 import { MeasurementGuides } from './engine/measurementGuides.js'
 import { formatMeasurement, hasDisplayedDifference } from './measurementFormat.js'
 import { renderMeasurementLabels } from './measurementLabels.js'
-import { check, reconstruct, purge, outputPath } from './api.js'
+import { check, reconstruct, purge, outputPath, listModels, updateModel, deleteModel } from './api.js'
 import { MOCK_API } from './config.js'
+import { changeLabel, clearScenarioStorage, formatSavedDate } from './library.js'
 
 let viewer
 let picker
@@ -231,6 +232,15 @@ Alpine.data('app', () => ({
   deleting: false,
   deleteNotice: '',
   deleteError: '',
+  // Yüklü modeller
+  savedModels: [],
+  libraryError: '',
+  previousScreen: 'upload',
+  renamingId: null,
+  renameText: '',
+  openingId: null,
+  savedModelId: null, // açık model kayıtlıysa onun kimliği (otomatik kayıt buna yazar)
+  savedName: '',
   views: VIEWS_UI,
   viewList: VIEW_LIST,
   layouts,
@@ -389,6 +399,7 @@ Alpine.data('app', () => ({
 
   init() {
     this.loadNoseConfig()
+    this.refreshSavedModels()
     mobileViewport.addEventListener('change', event => {
       this.mobileViewport = event.matches
       if (this.layoutChosen) return
@@ -644,18 +655,96 @@ Alpine.data('app', () => ({
   },
 
   async deleteData() {
-    if (!this.modelId || this.deleting) return
+    if (this.deleting) return
+    if (!window.confirm('Fotoğraflar, modeller ve tüm yüklü modeller silinecek. Devam edilsin mi?')) return
     this.deleting = true
     this.deleteError = ''
+    this.deleteNotice = ''
     try {
       await purge()
       this.modelId = null
-      this.deleteNotice = 'Fotoğraflar ve model sunucudan silindi.'
+      this.savedModelId = null
+      this.savedName = ''
+      this.savedModels = []
+      try { clearScenarioStorage(localStorage, SCENARIO_KEY + ':') } catch { /* depolama yoksa bir şey kalmamıştır */ }
+      this.deleteNotice = 'Fotoğraflar, modeller ve yüklü modeller silindi.'
     } catch (error) {
       this.deleteError = error.message
     } finally {
       this.deleting = false
     }
+  },
+
+  // ---------- Yüklü modeller ----------
+  async refreshSavedModels() {
+    try {
+      this.savedModels = await listModels()
+      this.libraryError = ''
+    } catch (error) {
+      this.libraryError = error.message
+    }
+  },
+
+  savedMeta(entry) { return formatSavedDate(entry.created_at) + ' · ' + changeLabel(entry.change_count) },
+
+  openLibrary() {
+    if (this.generating || this.deleting) return
+    if (this.screen !== 'library') this.previousScreen = this.screen
+    this.exitPresentation()
+    this.deleteNotice = ''
+    this.deleteError = ''
+    this.screen = 'library'
+    this.refreshSavedModels()
+  },
+
+  closeLibrary() {
+    this.cancelRename()
+    this.screen = this.previousScreen === 'editor' ? 'editor' : 'upload'
+  },
+
+  startRename(entry) {
+    this.renamingId = entry.id
+    this.renameText = entry.name
+  },
+
+  cancelRename() {
+    this.renamingId = null
+    this.renameText = ''
+  },
+
+  async commitRename(entry) {
+    // Enter ve ardından gelen blur aynı adı iki kez göndermesin
+    if (this.renamingId !== entry.id) return
+    const name = this.renameText.trim()
+    this.cancelRename()
+    if (!name || name === entry.name) return
+    try {
+      const updated = await updateModel(entry.id, { name })
+      Object.assign(entry, updated)
+      if (entry.id === this.savedModelId) this.savedName = updated.name
+      this.libraryError = ''
+    } catch (error) {
+      this.libraryError = error.message
+    }
+  },
+
+  async removeSavedModel(entry) {
+    if (!window.confirm('Bu model kalıcı olarak silinsin mi?')) return
+    try {
+      await deleteModel(entry.id)
+      if (entry.id === this.savedModelId) {
+        this.savedModelId = null
+        this.savedName = ''
+      }
+      try { localStorage.removeItem(SCENARIO_KEY + ':' + entry.id) } catch { /* depolama yok */ }
+    } catch (error) {
+      this.libraryError = error.message
+    }
+    await this.refreshSavedModels()
+  },
+
+  async openSavedModel(entry) {
+    // Görev 5: kayıtlı modeli burun ayarlarıyla aç
   },
 
   async loadNoseConfig() {
