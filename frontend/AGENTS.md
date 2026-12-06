@@ -31,7 +31,7 @@ Telefonla çekilmiş ön ve ±45° fotoğraflardan kişiye özgü, dokulu FLAME 
 - `src/engine/measurements.js` — `ModelMeasurements.read()`, en yakın çapa köşelerinden öncesi/sonrası ölçümleri. `src/engine/measurementGuides.js` çizgileri, `src/measurementLabels.js` panel başına etiketleri çizer.
 - `src/engine/vertexPicker.js` — `VertexPicker`, karşılaştırma düzenine göre kafa mesh'inde köşe seçimi ve çapa ataması. `Viewer.onComparisonPass(pass)` ile çapa işaretleri yalnız Öncesi görünümünde çizilir. `src/pickerLabels.js` bunların HTML etiketlerini çizer.
 - `src/modelExport.js` — GLB, OBJ, PNG ve değişiklik JSON'u dışa aktarma.
-- `src/pafta.js` — bağımsız sahnede altı görünüm çifti, A4 yatay PNG/PDF pafta.
+- `src/pafta.js` — bağımsız sahnede altı görünüm çifti, A4 yatay PNG/PDF pafta. `createPafta({ modelLabel, … })` üst bardaki model etiketini kullanır.
 - `src/engine/noseTools.js` — `NoseDeformer(mesh, toolsConfig, vertexMap?, noseMask?, modelAnchors?, flameAnchors?)`: `apply(values)` (her seferinde orijinalden hesaplar), `reset()`, `getChanges()`, `verify()` (ölçüm ve korunan noktaların yanında `max_dönüş`, `ters_dönen`).
 - `vite.config.js` — `publicDir: '../assets'`; `/api` ve `/outputs` → `VITE_API_TARGET` (varsayılan `http://127.0.0.1:8000`). `server.host` yalnız `VITE_HOST=1` ise açık.
 - `../assets/` (ortak, repo kökünde):

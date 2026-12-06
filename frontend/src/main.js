@@ -225,7 +225,7 @@ Alpine.data('app', () => ({
   modelId: null,
   geometrySource: null,
   exportModelId: '',
-  paftaModelId: null,
+  modelCreatedAt: null,
   exporting: false,
   exportError: '',
   deleting: false,
@@ -348,8 +348,11 @@ Alpine.data('app', () => ({
       .map(tool => ({ id: tool.id, name: tool.name, text: this.formatNoseValue(tool) }))
   },
   get modelLabel() {
-    if (this.paftaModelId) return 'Model: ' + this.paftaModelId
-    if (this.info.name && this.info.name !== 'model' && this.info.name !== 'flame_base' && this.info.name !== 'placeholder') return this.info.name
+    if (this.modelCreatedAt !== null) {
+      return 'Model · ' + new Intl.DateTimeFormat('tr-TR', {
+        hour: '2-digit', minute: '2-digit', timeZone: 'Europe/Istanbul',
+      }).format(this.modelCreatedAt)
+    }
     return this.info.name === 'placeholder' ? 'Geçici kafa' : 'FLAME şablonu'
   },
   get nextScenarioLetter() { return 'ABC'[this.scenarios.length] ?? '' },
@@ -553,6 +556,7 @@ Alpine.data('app', () => ({
         },
         onUploaded: () => { this.progressLabel = 'Yüz şekli ve doku hesaplanıyor' },
       })
+      const receivedAt = Date.now()
       buildAbort = null
       sentFiles = template ? [] : entries.map(entry => ({ file: entry.file, preview: entry.preview ?? null }))
       this.progressLabel = 'Model ve ölçümler yükleniyor'
@@ -602,7 +606,8 @@ Alpine.data('app', () => ({
         this.modelWarnings.push('Bu modelin şekli ortalama şablondan geliyor; kişiye özel yüz oturtma çalışmadı. Doku kişiye ait, burun şekli değil.')
       }
       this.exportModelId = result?.model_id ?? viewer.model.name ?? 'model'
-      this.paftaModelId = MOCK_API || template ? null : this.modelId
+      const createdAt = [result?.created_at, metadata?.created_at].map(value => Date.parse(value)).find(Number.isFinite)
+      this.modelCreatedAt = template ? null : createdAt ?? receivedAt
       this.loadScenarios()
     } catch (error) {
       this.stopBuildTimer()
@@ -641,7 +646,7 @@ Alpine.data('app', () => ({
     this.geometrySource = null
     this.reconstruction = null
     this.exportModelId = ''
-    this.paftaModelId = null
+    this.modelCreatedAt = null
     this.deleteNotice = ''
     this.deleteError = ''
     this.screen = 'upload'
@@ -1182,7 +1187,7 @@ Alpine.data('app', () => ({
   async exportModel(format) {
     if (this.exporting || this.generating || !viewer?.model) return
     const id = this.exportModelId || 'model'
-    const filename = String(id).replace(/[^\p{L}\p{N}_.-]/gu, '-')
+    const filename = String(this.modelId ? 'model' : id).replace(/[^\p{L}\p{N}_.-]/gu, '-')
     this.exporting = true
     this.exportError = ''
     try {
@@ -1195,7 +1200,7 @@ Alpine.data('app', () => ({
         this.refreshMeasurements()
         const extension = format === 'sheet-pdf' ? 'pdf' : 'png'
         const sheet = createPafta({
-          modelId: this.paftaModelId, before: viewer.beforeModel, after: viewer.model, target: this.framingTarget('face'),
+          modelLabel: this.modelLabel, before: viewer.beforeModel, after: viewer.model, target: this.framingTarget('face'),
           changes: viewer.noseDeformer?.getChanges() ?? {}, measurements: Alpine.raw(this.measurementValues),
           scenario: this.activeScenarioLabel || null,
         })
@@ -1233,9 +1238,10 @@ Alpine.data('app', () => ({
       this.geometrySource = null
       this.buildSeconds = null
       this.stageTimes = null
+      this.modelId = null
       this.info = { ...viewer.info(), name: file.name }
       this.exportModelId = file.name.replace(/\.[^.]+$/, '')
-      this.paftaModelId = null
+      this.modelCreatedAt = Date.now()
       this.loadScenarios()
       this.currentView = 'front'
       this.status = `${file.name} yüklendi`
