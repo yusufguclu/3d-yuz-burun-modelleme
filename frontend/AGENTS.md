@@ -47,12 +47,13 @@ Korunan noktalar: glabella ve labrale_superius hiçbir araçta 0.1 mm'den fazla 
 ## Deformasyon kuralları
 - Ağırlık: d ≤ core → 1; core < d < R → (1 − t²)³, t = (d−core)/(R−core); d ≥ R → 0 (kompakt, basamaksız).
 - Tipler: `translate` (yön × değer), `symmetric_x` (x' = midX + (x−midX)·(1 + v·w/W0), orta hatta süreksizlik yok), `rotate` (pivot çapası etrafında X ekseni; POZİTİF = burun ucu YUKARI), `straighten` (% ile orta hatta çek).
+- Burun maskesi (`nose_mask.json`, köşeler `vertices` alanında, eski ad `vertex_ids` da okunur): ağırlık × maske; maskesi 0 olan köşe hiç hareket etmez. Çapası maskenin geçiş bandında kalan araçta (kanat tabanı ~0,56) maske o araç için `min(1, maske / çapa maskesi)` olur; böylece çapa tam hareket eder, kilitli bölge yine kilitli kalır.
 - Kabul ölçütleri: iki uç değerde üçgen ters dönmesi yok. Başlangıçta öne bakan (normal.z > 0,2), alanı 0,5 mm² üzerindeki üçgenlerin normal dönüşü 35° altında kalır. Dönme aracının sınırı mutlak araç değeri + 20° olur. Çekirdek ölçüm hatası 0,05 mm / 0,5° altında kalır.
 
 ## Arka uç API (göreli adresler)
 | Uç | Girdi | Çıktı |
 |---|---|---|
-| POST /api/check | tek dosya (`file`) | `{slot, yaw, warnings}` |
+| POST /api/check | tek dosya (`file`) | `{slot, yaw, warnings, face_found, preview?}` — `preview`: fotoğrafın EXIF'i düzeltilmiş JPEG kopyası (data URL, uzun kenar ≤ 1280). Tarayıcı açamazsa (Chrome/Edge'de HEIC) küçük resim ve fotoğraf karşılaştırması bunu kullanır |
 | POST /api/reconstruct | `files` (herhangi sıra), ops. `manual_slots` JSON | `{model_id, model_url, model_json_url?, stage_times, warnings, anchors?}` |
 | GET /outputs/{id}/… | — | model.glb, model.obj + .mtl + texture.png, model.json |
 | POST /api/purge | — | tüm yüklenen/üretilen veriyi siler |
@@ -61,7 +62,10 @@ Korunan noktalar: glabella ve labrale_superius hiçbir araçta 0.1 mm'den fazla 
 `model.json` içindeki `cameras.<yuva>` kaydı `{R, t, f, cx, cy, width, height, reproj_error_px}` alanlarını içerir. Yuvalar `front`, `left_45`, `right_45` ve varsa `right_90`, `left_90` olur. Model koordinatları GLB'deki FLAME metre koordinatlarıdır. OpenCV uzayı `Xc = R·X + t` (3×3 `R`, üç bileşenli `t`), +X sağ, +Y aşağı, +Z ileri. Sol üst başlangıçlı piksel izdüşümü `u = f·Xc.x/Xc.z + cx`, `v = f·Xc.y/Xc.z + cy`. `width` ve `height`, EXIF yönü düzeltilmiş ve küçültülmüş fotoğrafın piksel boyutlarıdır. `reproj_error_px` ortalama yeniden izdüşüm hatasıdır.
 
 ## Kronometre (F18, hız bonusu)
-İlk dosya bırakıldığında başlar, model ekranda ilk kez çizildikten sonra (`renderNextFrame`) durur. Editörde kalıcı rozet.
+"3D modeli oluştur"a basınca başlar (fotoğraf kontrolü sayılmaz), model ekranda ilk kez çizildikten sonra (`renderNextFrame`) durur. Üretim sırasında yükleme ekranında canlı sayaç; editör üst barında kalıcı "Model X sn'de hazır" rozeti; Teknik sekmesinde "Süreler" (düğmeden ekrana + arka ucun `stage_times` aşamaları). "Şablonla dene" sayılmaz.
+
+## Üretim akışı
+`reconstruct(files, manualSlots, { signal, onUploadProgress, onUploaded, timeoutMs })` XMLHttpRequest ile gönderir: etiketler "Dosyalar gönderiliyor (%N)" → "Yüz şekli ve doku hesaplanıyor" → "Model ve ölçümler yükleniyor" → "Model ekrana çiziliyor". İptal düğmesi isteği keser (sunucudaki iş sürer); `RECONSTRUCT_TIMEOUT_MS` (5 dk) sonunda zaman aşımı mesajı. Video sınırı 600 MB (arka uçla aynı).
 
 ## Kamera (F7)
 Otomatik kamera varsayılan olarak açık ve yalnız araç değişiminde referans görünümüne döner. Aynı araçta elle ayarlanan açı ve Yüz/Burun seçimi korunur. Referans düğmeleri otomatik kamera kapalıyken de çalışır.
@@ -94,7 +98,7 @@ Birim "°" ise JSON'da "deg". `measurements.before` ve `measurements.after` öl�
 - Yazı: Atkinson Hyperlegible Next (metin) + rakamlar için Public Sans (Atkinson'un sıfırı eğik çizgili, Ø ile karışmasın). Dosyalar `src/assets/fonts/`, lisanslar OFL. Sayılar tabular. BÜYÜK HARFLİ etiket yok; ondalık ayırıcı virgül.
 - Yerleşim: üst bar · sol ray (6 görünüm, 1–6) · ortada 3D alan (yüzen araç çubuğu, alt-solda değişiklik çipleri) · sağda sekmeli panel (Araçlar / Ölçümler / Senaryolar / Teknik; ?debug=picker'da Köşe). Mobilde (<900 px) sayfa kayar: alan, ray, panel alt alta.
 - Tek cesur öğe "kalem izi": `src/engine/penTrace.js`. Seçili aracın bölge ağırlıkları sonrası mesh'te yarı saydam morla görünür, 1,2 sn sonra söner. Dışa aktarma ve pafta `stripOverlays` ile bu katmanı çıkarır.
-- İşlevler: Tek görünümde Boşluk basılıyken öncesi; senaryolar (en fazla 3, localStorage, JSON'a ve paftaya adı yazılır); sunum modu (Esc ile çıkış, döner tabla ~20 sn/tur, reduced-motion'da kapalı); estetik oranlar (Goode 0,55–0,60, nazolabial 90–110°, nazofrontal 115–135°); slider'a çift tık o aracı sıfırlar.
+- İşlevler: Tek görünümde Boşluk basılıyken öncesi; senaryolar (en fazla 3, localStorage, JSON'a ve paftaya adı yazılır); sunum modu (Esc ile çıkış, döner tabla ~20 sn/tur, reduced-motion'da kapalı); estetik oranlar (Goode 0,55–0,60, nazolabial 90–110°, nazofrontal 115–135°); slider'a çift tık o aracı sıfırlar. Geri al: fareyle sürükleme bırakınca bir adım; klavyeyle ardışık değişiklikler (aralarında < 1 sn) tek adım, kaydırıcıdan çıkınca ya da Geri al'a basınca hemen yazılır.
 
 ## Durum (güncel tut)
 Bitti: sahne, 6 görünüm (1–6 kısayol), GLB yükleme + sürükle-bırak, yan yana/perde/tek karşılaştırma, yüz ve burun kadrajı, deformasyon motoru, 12 araç, çoklu referans görünüm, geri al/ileri al/sıfırla, verify(), ölçüm çizgileri (F15), fark haritası (F16), pafta PNG/PDF (F17), mobil düzen ve dokunma kontrolleri (F19), dışa aktarma, köşe seçici, yükleme ekranı + /api/check yerleşimi + kronometre + mock, purge, fotoğrafla örtüşme görünümü (kalibre kamera, saydamlık, kenar çizgileri ve 2B çapalar).
