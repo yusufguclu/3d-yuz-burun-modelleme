@@ -156,11 +156,15 @@ function summarizeReconstruction(result) {
     const skipped = profiles.filter(item => item.skip).length
     if (skipped) rows.push({ label: 'Atlanan görünüm', value: String(skipped), note: 'Kadraj dışı ya da hizalaması zayıf görünümler burun ayarına katılmadı.' })
   }
-  const scale = metrics.fit?.scale ?? metrics.scale
-  const factor = typeof scale === 'number' ? scale : scale?.scale
-  if (Number.isFinite(factor)) {
-    const source = typeof scale === 'object' ? [scale.source, scale.method, scale.by].find(value => typeof value === 'string') : null
-    rows.push({ label: 'Ölçek', value: (source ? source + ' · ' : '') + '×' + factor.toFixed(3).replace('.', ',') })
+  const scale = metrics.scale ?? metrics.fit?.scale
+  if (scale && typeof scale.applied === 'boolean') {
+    const method = scale.mode === 'iris' ? 'İris ölçümüyle' : scale.mode === 'flame' ? 'FLAME ölçeğiyle' : 'Uygulandı'
+    const factor = Number.isFinite(scale.scale) ? ' ×' + formatMeasurement(scale.scale, '', false, 2) : ''
+    rows.push({
+      label: 'Ölçek',
+      value: scale.applied ? method + factor : 'Uygulanmadı',
+      note: typeof scale.warning === 'string' ? scale.warning : '',
+    })
   }
   return { rows, videoFrames }
 }
@@ -601,7 +605,7 @@ Alpine.data('app', () => ({
       if (result?.model_json_url && !metadata) this.modelWarnings.push('Model ölçümleri okunamadı. Varsayılan çapalar kullanılabilir.')
       this.modelId = result?.model_id ?? null
       this.geometrySource = result?.geometry_source ?? metadata?.geometry_source ?? null
-      this.reconstruction = summarizeReconstruction(result ?? metadata)
+      this.reconstruction = summarizeReconstruction({ ...metadata, ...result, metrics: { ...metadata?.metrics, ...result?.metrics } })
       if (this.geometrySource && this.geometrySource !== 'fit') {
         this.modelWarnings.push('Bu modelin şekli ortalama şablondan geliyor; kişiye özel yüz oturtma çalışmadı. Doku kişiye ait, burun şekli değil.')
       }
