@@ -10,26 +10,30 @@ export const RECONSTRUCT_TIMEOUT_MS = 5 * 60 * 1000
 // FastAPI'nin varsayılan {"detail": "..."} biçimi de desteklenir.
 function errorFromPayload(status, payload, failure) {
   const message = typeof payload?.error === 'string' ? payload.error : typeof payload?.detail === 'string' ? payload.detail : null
-  if (message) return new Error(message)
   // Geliştirme sunucusu arka uca ulaşamazsa (proxy hedefi kapalı) gövdesiz 5xx döner.
-  if (status >= 500) return new Error('Arka uç sunucusuna ulaşılamadı. Sunucunun açık olduğundan emin olun.')
-  return new Error(failure)
+  const error = new Error(message ?? (status >= 500 ? 'Arka uç sunucusuna ulaşılamadı. Sunucunun açık olduğundan emin olun.' : failure))
+  error.status = status // ör. 404: kayıtlı model silinmiş
+  return error
 }
 
 function abortError() {
   return new DOMException('Model oluşturma iptal edildi.', 'AbortError')
 }
 
-async function post(path, body, failure) {
+async function send(method, path, body, failure, headers) {
   let response
   try {
-    response = await fetch(path, { method: 'POST', body })
+    response = await fetch(path, { method, body, headers })
   } catch {
     throw new Error('Sunucuya ulaşılamadı. Bağlantıyı kontrol edin.')
   }
   if (response.ok) return response
   const payload = await response.json().catch(() => null)
   throw errorFromPayload(response.status, payload, failure)
+}
+
+function post(path, body, failure) {
+  return send('POST', path, body, failure)
 }
 
 // fetch yükleme ilerlemesini bildirmez; bu yüzden XMLHttpRequest. Yanıt gövdesi JSON olarak döner.
@@ -82,7 +86,7 @@ export async function check(file, mockIndex = 0) {
 
 export function outputPath(value) {
   const url = new URL(value, window.location.origin)
-  if (!url.pathname.startsWith('/outputs/') && !url.pathname.startsWith('/api/')) {
+  if (!['/outputs/', '/saved/', '/api/'].some(prefix => url.pathname.startsWith(prefix))) {
     throw new Error('Sunucu geçersiz bir model adresi döndürdü.')
   }
   return url.pathname + url.search
@@ -126,4 +130,31 @@ export async function reconstruct(files, manualSlots, options = {}) {
 
 export async function purge() {
   if (!MOCK_API) await post('/api/purge', undefined, 'Veriler silinemedi. Lütfen tekrar deneyin.')
+}
+
+// ---------- Yüklü modeller ----------
+const modelPath = id => `/api/models/${encodeURIComponent(id)}`
+
+export async function listModels() {
+  if (MOCK_API) return []
+  const response = await send('GET', '/api/models', undefined, 'Yüklü modeller alınamadı. Lütfen tekrar deneyin.')
+  const payload = await response.json()
+  return Array.isArray(payload?.models) ? payload.models : []
+}
+
+// patch: { name?, nose_values? } → güncel kayıt
+export async function updateModel(id, patch) {
+  const response = await send('PUT', modelPath(id), JSON.stringify(patch), 'Model kaydedilemedi.',
+    { 'Content-Type': 'application/json' })
+  return response.json()
+}
+
+export async function uploadThumb(id, blob) {
+  const body = new FormData()
+  body.append('file', blob, 'thumb.jpg')
+  await send('PUT', modelPath(id) + '/thumb', body, 'Küçük resim kaydedilemedi.')
+}
+
+export async function deleteModel(id) {
+  await send('DELETE', modelPath(id), undefined, 'Model silinemedi. Lütfen tekrar deneyin.')
 }

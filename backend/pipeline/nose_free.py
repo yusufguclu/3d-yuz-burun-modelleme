@@ -96,6 +96,7 @@ def fit(verts: np.ndarray, flame, profiles: list, landmark_views: list,
             P_pen[3 * j_sub + 1, 3 * j_sub + 1] += 1.44 * (w[j_sub] ** 2)
 
     has_prof = bool(ray_profiles)
+    strong_ray = any(float(getattr(r[4], "weight", r[4])) >= 0.45 for r in (ray_profiles or ()))
     n_lviews = len(landmark_views)
     delta = np.zeros(3 * n)
     report = {}
@@ -176,6 +177,8 @@ def fit(verts: np.ndarray, flame, profiles: list, landmark_views: list,
             if not len(vis_idx):
                 continue
             lv_scale, ax_s = nose_contour.landmark_axis_scales(cam, P, has_prof, n_lviews)
+            if has_prof and not strong_ray:
+                ax_s[:, 1] = np.maximum(ax_s[:, 1], 0.35)
             p0, Jl, z = nose_contour.jac_cam(cam, P)
             mm = z / cam["f"] * 1000.0
             r = (pts[flame.lmk.mp_ids[nose_l]] - p0) * mm[:, None]

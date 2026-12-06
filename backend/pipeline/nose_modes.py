@@ -141,14 +141,17 @@ def fit(verts: np.ndarray, modes: NoseModes, profiles: list, landmark_views: lis
 
     nc = int(getattr(modes, "n_clinical", 0))
     has_ray = bool(ray_profiles)
+    strong_ray = any(float(getattr(r[4], "weight", r[4])) >= 0.45 for r in (ray_profiles or ()))
     sig = np.maximum(modes.sigma, 1e-8)
     reg_diag = np.empty(K, dtype=np.float64)
     if nc > 0:
-        reg_diag[:nc] = 0.25 if has_ray else 2.5
+        reg_diag[:nc] = 0.25 if strong_ray else (0.9 if has_ray else 2.5)
     if K > nc:
         s_pca = sig[nc:]
-        if has_ray:
+        if strong_ray:
             reg_diag[nc:] = 1.4 * np.clip((s_pca[0] / s_pca) ** 0.70, 1.0, 10.0)
+        elif has_ray:
+            reg_diag[nc:] = 1.9 * np.clip((s_pca[0] / s_pca) ** 0.75, 1.0, 12.0)
         else:
             reg_diag[nc:] = 2.2 * np.clip((s_pca[0] / s_pca) ** 0.80, 1.0, 14.0)
 
@@ -227,6 +230,8 @@ def fit(verts: np.ndarray, modes: NoseModes, profiles: list, landmark_views: lis
             if not len(vis_idx):
                 continue
             lv_scale, ax_s = nose_contour.landmark_axis_scales(cam, P, has_prof, n_lviews)
+            if has_ray and not strong_ray:
+                ax_s[:, 1] = np.maximum(ax_s[:, 1], 0.35)
             p0, Jl, z = nose_contour.jac_cam(cam, P)
             mm = z / cam["f"] * 1000.0
             r = (pts[flame.lmk.mp_ids[nose_l]] - p0) * mm[:, None]
