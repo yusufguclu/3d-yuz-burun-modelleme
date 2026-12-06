@@ -13,6 +13,7 @@
   0 ≤ δ ≤ MAX_MM. Siluet köşeleri her yinelemede yeniden seçilir, toplam δ yeniden çözülür.
   IoU yalnız alın üstü satırlarda ölçülür; kapılardan geçmezse giriş köşeleri aynen döner
   (BURUN_HAIR=force kalite kapılarını, yani IoU kazancı ve pürüzü, geçersiz kılar).
+Akışta varsayılan kapalı: BURUN_HAIR=1 ya da force ile açılır (refine_hair).
 Birim metre; Y yukarı, +Z yüzün baktığı yön, +X kişinin solu.
 """
 from __future__ import annotations
@@ -414,15 +415,17 @@ def _pick_views(geometry, views):
 
 def refine_hair(geometry, views, ctx):
     """Kafa derisini baş siluetine şişirir; `geometry.vertices` yerinde değişir, rapor `metrics["hair"]`.
-    BURUN_HAIR=0 kapatır; BURUN_HAIR=force kalite kapılarına (IoU kazancı, pürüz) takılan adayı yine uygular."""
+    Varsayılan KAPALI (2026-12-06: yuz-tuna'da uygulanınca burun ince ayarı kötüleşti, docs/A-geometri.md).
+    BURUN_HAIR=1 açar; BURUN_HAIR=force kalite kapılarına (IoU kazancı, pürüz) takılan adayı yine uygular."""
     t0 = time.perf_counter()
 
     def skip(reason, **extra):
         geometry.metrics["hair"] = {"applied": False, "reason": reason, **extra}
         return geometry
 
-    if os.environ.get("BURUN_HAIR") == "0":
-        return skip("kapalı (BURUN_HAIR=0)")
+    mode = os.environ.get("BURUN_HAIR")
+    if mode not in ("1", "force"):
+        return skip("kapalı (varsayılan; açmak için BURUN_HAIR=1)" if mode is None else f"kapalı (BURUN_HAIR={mode})")
     if ctx.safe_mode:
         return skip("güvenli mod")
     if not silhouette.available():

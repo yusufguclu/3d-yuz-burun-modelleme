@@ -135,8 +135,9 @@ class _FakeObserve:
         return HeadObs(view_id, _mask(self.V, cam), cam["R"], cam["t"], cam["f"], cam["cx"], cam["cy"])
 
 
-def _run_refine(g: Geometry, views, observe, env: str | None = None) -> Geometry:
-    """refine_hair'i sahte segmentasyonla çalıştırır (model dosyası olmasa da); BURUN_HAIR=env."""
+def _run_refine(g: Geometry, views, observe, env: str | None = "1") -> Geometry:
+    """refine_hair'i sahte segmentasyonla çalıştırır (model dosyası olmasa da); BURUN_HAIR=env
+    (varsayılan "1": saç hacmi akışta varsayılan kapalı, bu yardımcı açık yolu sınar)."""
     saved = (hair_volume.observe_head, silhouette.available, os.environ.get("BURUN_HAIR"))
     hair_volume.observe_head = observe
     silhouette.available = lambda: True
@@ -295,18 +296,27 @@ def _ctx(safe: bool) -> Context:
 
 
 def test_refine_hair_switches():
+    """Saç hacmi varsayılan kapalı (burnu bozduğu ölçüldü); BURUN_HAIR=1 ya da force açar, 0 kapatır."""
     g = Geometry(vertices=V0.copy(), faces=F, cameras=[], metrics={})
-    os.environ["BURUN_HAIR"] = "0"
+    saved = os.environ.get("BURUN_HAIR")
     try:
+        os.environ.pop("BURUN_HAIR", None)
         assert np.array_equal(refine_hair(g, [], _ctx(False)).vertices, V0)
+        assert g.metrics["hair"]["reason"] == "kapalı (varsayılan; açmak için BURUN_HAIR=1)"
+        os.environ["BURUN_HAIR"] = "0"
+        refine_hair(g, [], _ctx(False))
         assert g.metrics["hair"]["reason"] == "kapalı (BURUN_HAIR=0)"
+        os.environ["BURUN_HAIR"] = "1"
+        refine_hair(g, [], _ctx(True))
+        assert g.metrics["hair"]["reason"] == "güvenli mod"
+        refine_hair(g, [], _ctx(False))
+        assert g.metrics["hair"]["reason"] == "kamera yok"
+        assert np.array_equal(g.vertices, V0)
     finally:
-        os.environ.pop("BURUN_HAIR")
-    refine_hair(g, [], _ctx(True))
-    assert g.metrics["hair"]["reason"] == "güvenli mod"
-    refine_hair(g, [], _ctx(False))
-    assert g.metrics["hair"]["reason"] == "kamera yok"
-    assert np.array_equal(g.vertices, V0)
+        if saved is None:
+            os.environ.pop("BURUN_HAIR", None)
+        else:
+            os.environ["BURUN_HAIR"] = saved
 
 
 def test_pick_views_order():

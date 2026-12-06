@@ -63,7 +63,7 @@ Bu ölçümlerden çıkan kararlar (görevlere işlendi):
 - Birim metre; Y yukarı, +Z yüzün baktığı yön, +X kişinin solu.
 - FLAME topolojisi sabit: 5023 köşe ve köşe numaraları değişmez, yalnız konumlar değişir. Çapalar (yüz) yerinden oynamaz.
 - Gizlilik: yüz fotoğrafı, video ve üretilen model repoya, buluta ya da AI asistanına girmez. Testler yalnız sentetik veri kullanır. Gerçek veride asistan tarafında yalnız sayısal çıktı okunur, görsel kontrolü Tuna/Yasin yapar.
-- Kapatma anahtarları: `BURUN_HAIR_TEXTURE=buzzcut` → eski doku davranışı (`ctx.debug["buzzcut_scalp"]` hâlâ önceliklidir); `BURUN_HAIR=0` → saç hacmi kapalı.
+- Kapatma anahtarları: `BURUN_HAIR_TEXTURE=buzzcut` → eski doku davranışı (`ctx.debug["buzzcut_scalp"]` hâlâ önceliklidir); `BURUN_HAIR=0` → saç hacmi kapalı. **Uygulama sonrası karar (2026-12-06):** saç hacmi varsayılan kapalı, `BURUN_HAIR=1` ya da `force` ile açılır; yuz-tuna'da zorla uygulanınca burun ince ayarı kötüleşti (profil öncesi 1,96 → 4,18 mm, son 0,95 → 1,06 mm). Bu yüzden "Süre etkisi" tablosundaki Parça 2 maliyeti (+0,4 sn) varsayılan akışta yok.
 - Güvenli modda saç hacmi çalışmaz.
 - Süre (taban: güncel main 12,2 sn, bkz. "Süre etkisi"): saç hacmi < 500 ms, doku aşaması CUDA'da uzamaz (CPU yolunda en çok +0,15 sn), geometri toplamı < 10 sn.
 - Testler betik biçiminde (pytest yok): `.venv\Scripts\python -m backend.tests.<ad>`. Her test dosyasında `main()` tüm `test_*` fonksiyonlarını çağırır ve `OK` yazar.
