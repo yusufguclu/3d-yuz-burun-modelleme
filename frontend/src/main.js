@@ -97,6 +97,11 @@ let sentFiles = []
 let buildTimer = null
 let buildStart = 0
 let buildAbort = null
+// Kaydırıcı geçmişi: klavyeyle ardışık değişiklikler bu bekleme sonunda tek geri alma adımı olur.
+// Fareyle sürükleme bırakınca hemen yazılır.
+const NOSE_COMMIT_DELAY_MS = 1000
+let noseCommitTimer = null
+let sliderPointerActive = false
 
 function formatSeconds(seconds) {
   return seconds.toFixed(1).replace('.', ',') + ' sn'
@@ -272,6 +277,7 @@ Alpine.data('app', () => ({
   selectedTool: null,
   noseHistory: [{}],
   historyIndex: 0,
+  noseCommitPending: false,
   verification: [],
   debugPicker,
   pickedVertex: null,
@@ -314,8 +320,8 @@ Alpine.data('app', () => ({
   get photoViews() { return Object.entries(this.photoCameras).map(([id, camera]) => ({ id, label: camera._label })) },
   get viewLabel() { return VIEWS[this.currentView]?.label ?? '' },
   get hasNoseChanges() { return Object.values(this.noseValues).some(value => value !== 0) },
-  get canUndoNose() { return this.historyIndex > 0 },
-  get canRedoNose() { return this.historyIndex + 1 < this.noseHistory.length },
+  get canUndoNose() { return this.historyIndex > 0 || this.noseCommitPending },
+  get canRedoNose() { return !this.noseCommitPending && this.historyIndex + 1 < this.noseHistory.length },
   get tabs() {
     const tabs = [
       { id: 'tools', label: 'Araçlar' },
@@ -665,11 +671,13 @@ Alpine.data('app', () => ({
       } else if (map !== null) {
         console.warn('vertex_map.json geçersiz, vertex kimlikleri birebir kullanılacak.')
       }
-      if (Array.isArray(mask?.vertex_ids) && Array.isArray(mask.weights) &&
-          mask.vertex_ids.length === mask.weights.length &&
-          mask.vertex_ids.every(id => Number.isInteger(id) && id >= 0 && id < 5023) &&
+      // assets/nose_mask.json köşeleri `vertices` alanında tutar; eski biçim `vertex_ids`.
+      const maskIds = mask?.vertex_ids ?? mask?.vertices
+      if (Array.isArray(maskIds) && Array.isArray(mask.weights) &&
+          maskIds.length === mask.weights.length &&
+          maskIds.every(id => Number.isInteger(id) && id >= 0 && id < 5023) &&
           mask.weights.every(weight => Number.isFinite(weight) && weight >= 0 && weight <= 1)) {
-        noseMask = mask
+        noseMask = { vertex_ids: maskIds, weights: mask.weights }
       } else {
         console.warn('nose_mask.json bulunamadı veya geçersiz, yüz kilidi uygulanmayacak.')
       }
@@ -683,6 +691,9 @@ Alpine.data('app', () => ({
   },
 
   initNose() {
+    clearTimeout(noseCommitTimer)
+    noseCommitTimer = null
+    this.noseCommitPending = false
     this.selectedTool = null
     this.noseValues = {}
     this.noseHistory = [{}]
@@ -744,7 +755,34 @@ Alpine.data('app', () => ({
     this.refreshMeasurements()
   },
 
+  // Kaydırıcının her "change" olayı (klavyede her ok basışı) geçmişe ayrı adım yazmasın: ardışık
+  // değişiklikler kısa bir bekleme sonunda tek adımda birleşir. Geri al ve kaydırıcıdan çıkış bekleyeni hemen yazar.
+  // Kaydırıcıda fare/dokunma mı klavye mi kullanıldığını "change" olayına bildirir.
+  sliderPointer(active) { sliderPointerActive = active },
+
+  onSliderChange() {
+    if (sliderPointerActive) {
+      sliderPointerActive = false
+      this.commitNose()
+    } else {
+      this.scheduleNoseCommit()
+    }
+  },
+
+  scheduleNoseCommit() {
+    clearTimeout(noseCommitTimer)
+    this.noseCommitPending = true
+    noseCommitTimer = setTimeout(() => this.commitNose(), NOSE_COMMIT_DELAY_MS)
+  },
+
+  flushNoseCommit() {
+    if (this.noseCommitPending) this.commitNose()
+  },
+
   commitNose() {
+    clearTimeout(noseCommitTimer)
+    noseCommitTimer = null
+    this.noseCommitPending = false
     const last = this.noseHistory[this.historyIndex]
     if (Object.keys({ ...last, ...this.noseValues }).some(id =>
       (last[id] ?? 0) !== (this.noseValues[id] ?? 0)
@@ -755,10 +793,12 @@ Alpine.data('app', () => ({
   },
 
   undoNose() {
+    this.flushNoseCommit()
     if (this.canUndoNose) this.restoreNose(this.historyIndex - 1)
   },
 
   redoNose() {
+    this.flushNoseCommit()
     if (this.canRedoNose) this.restoreNose(this.historyIndex + 1)
   },
 
@@ -771,6 +811,7 @@ Alpine.data('app', () => ({
 
   resetNose() {
     if (!this.hasNoseChanges) return
+    this.flushNoseCommit()
     this.noseValues = {}
     viewer.noseDeformer?.reset()
     this.refreshMeasurements()
@@ -790,6 +831,7 @@ Alpine.data('app', () => ({
   resetTool(toolOrId) {
     const id = typeof toolOrId === 'string' ? toolOrId : toolOrId.id
     if (!(this.noseValues[id] ?? 0)) return
+    this.flushNoseCommit()
     const values = { ...this.noseValues }
     delete values[id]
     this.noseValues = values
@@ -848,6 +890,7 @@ Alpine.data('app', () => ({
   },
 
   applyScenario(scenario) {
+    this.flushNoseCommit()
     this.noseValues = { ...scenario.values }
     viewer.noseDeformer?.apply(Alpine.raw(this.noseValues))
     this.refreshMeasurements()

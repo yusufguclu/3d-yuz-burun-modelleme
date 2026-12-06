@@ -348,8 +348,9 @@
                       <input type="range" class="slider" :id="'nose-' + tool.id" :min="tool.min" :max="tool.max" :step="tool.step"
                              :value="noseValues[tool.id] ?? 0" :aria-valuetext="formatNoseValue(tool)" :style="trackStyle(tool)"
                              title="Sıfırlamak için çift tıklayın"
-                             @focus="selectNoseTool(tool)" @pointerdown="selectNoseTool(tool)"
-                             @input="updateNose(tool, $event.target.valueAsNumber)" @change="commitNose()"
+                             @focus="selectNoseTool(tool)" @pointerdown="sliderPointer(true); selectNoseTool(tool)"
+                             @input="updateNose(tool, $event.target.valueAsNumber)" @change="onSliderChange()" @blur="flushNoseCommit()"
+                             @keydown="sliderPointer(false)"
                              @dblclick="resetTool(tool.id)" />
                       <div class="slider-zero" :style="{ '--z': zeroFraction(tool) }" aria-hidden="true"></div>
                       <div x-show="selectedTool === tool.id && tool.ref_views?.length > 1" class="tool-views">
