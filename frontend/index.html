@@ -223,11 +223,17 @@
             </div>
             <button type="button" class="toggle" x-show="!photoActive" @click="toggleMeasurements()" :aria-pressed="measurementsVisible"
                     :disabled="!Object.keys(measurementValues.before).length"><span class="toolbar-long">Ölçüm çizgileri</span><span class="toolbar-short">Ölçüm</span></button>
-            <button type="button" class="toggle" x-show="!photoActive" @click="toggleDifferenceMap()" :aria-pressed="differenceMapOn" :disabled="!info.vertexCount"><span class="toolbar-long">Fark haritası</span><span class="toolbar-short">Fark</span></button>
-            <button type="button" class="toggle" x-show="!photoActive" @click="toggleStretchMap()" :aria-pressed="stretchMapOn" :disabled="!info.vertexCount"
-                    title="Deri gerilmesi: yüzey alanının öncesine göre değişimi"><span class="toolbar-long">Deri gerilmesi</span><span class="toolbar-short">Gerilme</span></button>
-            <button type="button" class="toggle" x-show="info.hasTexture" x-cloak @click="toggleLightMode()" :aria-pressed="lightMode === 'photo'"
-                    title="Fotoğraf ışığı: dokuyu sahne ışığı eklemeden, fotoğraftaki haliyle gösterir"><span class="toolbar-long">Fotoğraf ışığı</span><span class="toolbar-short">Işık</span></button>
+            <details class="menu view-menu" x-show="!photoActive || info.hasTexture" x-cloak
+                     @keydown.escape="$el.open = false" @click.outside="$el.open = false">
+              <summary class="toggle" :aria-pressed="differenceMapOn || stretchMapOn || lightMode === 'photo'">Görünüm ▾</summary>
+              <div class="menu-list">
+                <button type="button" x-show="!photoActive" @click="toggleDifferenceMap()" :aria-pressed="differenceMapOn" :disabled="!info.vertexCount">Fark haritası</button>
+                <button type="button" x-show="!photoActive" @click="toggleStretchMap()" :aria-pressed="stretchMapOn" :disabled="!info.vertexCount"
+                        title="Deri gerilmesi: yüzey alanının öncesine göre değişimi">Deri gerilmesi</button>
+                <button type="button" x-show="info.hasTexture" @click="toggleLightMode()" :aria-pressed="lightMode === 'photo'"
+                        title="Fotoğraf ışığı: dokuyu sahne ışığı eklemeden, fotoğraftaki haliyle gösterir">Fotoğraf ışığı</button>
+              </div>
+            </details>
           </div>
 
           <!-- Fotoğraf modu ayarları -->

@@ -176,13 +176,17 @@ body {
 
 .stage-toolbar {
   position: absolute; z-index: 20; top: 14px; left: 14px; right: 14px;
-  display: flex; flex-wrap: nowrap; gap: 8px; overflow-x: auto; scrollbar-width: none;
+  display: flex; flex-wrap: wrap; justify-content: center; gap: 8px;
   pointer-events: none;
 }
-.stage-toolbar::-webkit-scrollbar { display: none; }
 .stage-toolbar > * { pointer-events: auto; flex: none; }
-.stage-toolbar > :first-child { margin-left: auto; }
-.stage-toolbar > :last-child { margin-right: auto; }
+.stage-toolbar .view-menu { position: static; }
+.view-menu summary { display: flex; align-items: center; cursor: pointer; }
+.view-menu .menu-list { width: min(200px, 100%); }
+.view-menu .menu-list button[aria-pressed="true"] { color: var(--marker); background: var(--marker-soft); }
+@media (900px <= width < 1150px) {
+  .stage-toolbar .segmented button, .stage-toolbar .toggle { padding-inline: 8px; }
+}
 .stage-label {
   font-size: 15px; font-weight: 700; padding: 4px 12px; border-radius: var(--radius-chip);
   background: rgb(255 255 255 / 88%); color: var(--muted);
@@ -432,10 +436,11 @@ input[type="range"].slider {
   .chips { right: 16px; bottom: 10px; }
   .view-name { display: none; }
   .stage-toolbar { top: 8px; left: 8px; right: 8px; gap: 6px; }
-  .stage-toolbar > :first-child { margin-left: 0; }
+  .stage-toolbar { justify-content: flex-start; }
   .hold-button { top: auto; bottom: 56px; }
 }
-@media (width >= 900px) { .toolbar-short { display: none; } }
+@media (width >= 1150px) { .toolbar-short { display: none; } }
+@media (900px <= width < 1150px) { .toolbar-long { display: none; } }
 @media (width < 900px), (pointer: coarse) {
   .btn, .segmented button, .toggle, .tabs button, .rail button { min-height: 44px; }
   .slider::-webkit-slider-thumb { width: 28px; height: 28px; margin-top: -11px; }
