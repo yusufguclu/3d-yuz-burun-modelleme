@@ -59,7 +59,16 @@ Yuva kimlikleri: `front`, `right_45`, `left_45`, `right_90`, `left_90`, `video`.
 | `POST /api/check` | `file`, isteğe bağlı `slot` (kullanıcının koyduğu yuva) | `slot` (= `slot_guess`), `yaw`/`pitch`/`roll`, `width`/`height`, `face_found`, `blocking`, `error`, `warnings[]`, `warning_details[]`, `metrics`, `video`, `timings_ms`, `preview` (yalnız fotoğraf: EXIF'i düzeltilmiş JPEG data URL, uzun kenar ≤ 1280; Chrome/Edge HEIC açamadığı için ön yüz bunu gösterir) |
 | `POST /api/reconstruct` | `files` (birden çok, herhangi sırada), isteğe bağlı `manual_slots` (JSON nesne, anahtar = dosya sırası: `{"0": "front", "2": "left_45"}`; eski `slots` liste biçimi de olur), `safe_mode` | `model_id`, `model_url`, `model_json_url`, `geometry_source` (`fit`/`template`/`placeholder`), `stage_times` (saniye: check, landmarks, geometry, texture, export, total), `stage_times_ms`, `total_ms`, `warnings[]`, `warning_details[]`, `views[]`, `anchors`, `cameras`, `metrics` |
 | `GET /outputs/{id}/model.glb`, `model.json` | — | Üretilen dosyalar. Klasör listelenmez |
-| `POST /api/purge` | — | `outputs/` ve `workspace/uploads/` içindeki her şeyi siler |
+| `GET /api/models` | — | `{"models": [...]}`: yüklü modeller, yeniden eskiye. Her kayıt `id`, `name`, `created_at`, `updated_at`, `nose_values`, `change_count`, `model_url`, `model_json_url`, `thumb_url` (yoksa `null`) |
+| `PUT /api/models/{id}` | JSON `{name?, nose_values?}` | güncel kayıt. Ad 1–60 karakter; `nose_values` en çok 32 anahtar, sonlu sayı (sıfırlar atılır) |
+| `PUT /api/models/{id}/thumb` | `file` (JPEG, ≤ 300 KB) | `{"ok": true}` |
+| `DELETE /api/models/{id}` | — | `{"ok": true}` |
+| `GET /saved/{id}/model.glb`, `model.json`, `thumb.jpg` | — | Yüklü modelin dosyaları. Klasör listelenmez |
+| `POST /api/purge` | — | `outputs/`, `workspace/uploads/` ve `workspace/saved/` içindeki her şeyi siler |
+
+- **Yüklü modeller:** `/api/reconstruct` başarılı olunca model `workspace/saved/<id>/` altına kopyalanır (yanıtta
+  `saved: true`; yer tutucu kafa kaydedilmez). Yalnız `model.glb`, `model.json`, burun ayarları (`state.json`) ve
+  küçük resim saklanır; fotoğraf saklanmaz. Kimlik 32 küçük onaltılık karakter değilse 404.
 
 - Uyarılar `{"code", "message"}`; kullanıcı "Yine de devam et" diyebilir. **Tek engel:** ön fotoğrafta yüz yok.
   - `/api/check`: yalnız `slot=front` gönderildiyse ve yüz yoksa `blocking: true` + `error`. İpucusuz ya da başka
@@ -76,7 +85,8 @@ Yuva kimlikleri: `front`, `right_45`, `left_45`, `right_90`, `left_90`, `video`.
   (kamera sol yanağı görür); gerçek fotoğrafla doğrulandı. "Sağ"ın anlamı (kişinin sağı mı, görünen yanak mı)
   ekip kararı bekliyor; değişirse yalnız bu sabit +1 yapılır.
 - Model şimdilik A'nın `assets/flame_base.glb` dosyası; o yoksa `outputs/{id}/` içine üretilen yer tutucu kafa
-  (metre, Y yukarı, +Z yüz yönü). Yüklenen ham dosyalar istek bitince silinir; sunucu açılışında da temizlik yapılır.
+  (metre, Y yukarı, +Z yüz yönü). Yüklenen ham dosyalar istek bitince silinir; sunucu açılışında da temizlik yapılır
+  (`outputs/` ve `workspace/uploads/`). Kayıtlı modeller (`workspace/saved/`) açılışta silinmez, yalnız `/api/purge` siler.
 
 ## Video kareleri
 

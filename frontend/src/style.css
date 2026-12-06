@@ -393,6 +393,28 @@ input[type="range"].slider {
 @media (width < 640px) {
   .angle-strip { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 }
+/* Yüklü modeller */
+.saved-empty { color: var(--muted); padding: 32px 0; }
+.saved-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 16px; }
+.saved-card {
+  display: flex; flex-direction: column; min-width: 0; overflow: hidden;
+  background: var(--surface); border: 1px solid var(--line); border-radius: 12px;
+}
+.saved-card.current { border-color: var(--marker); box-shadow: 0 0 0 1px var(--marker); }
+.saved-thumb { position: relative; display: grid; place-items: center; aspect-ratio: 4 / 5; background: var(--backdrop); color: #C3CDD8; }
+.saved-thumb img { width: 100%; height: 100%; object-fit: cover; }
+.saved-thumb svg { width: 38%; }
+.saved-current { position: absolute; top: 8px; left: 8px; }
+.saved-body { display: flex; flex-direction: column; gap: 4px; min-width: 0; padding: 12px; }
+.saved-name { margin: -2px -4px; padding: 2px 4px; border-radius: 6px; text-align: left; font-size: 17px; font-weight: 700; overflow-wrap: anywhere; }
+.saved-name:hover { background: var(--ground); }
+.saved-meta { font-size: 13px; color: var(--muted); }
+@media (width < 900px) {
+  .saved-grid { grid-template-columns: 1fr; }
+  .saved-card { flex-direction: row; }
+  .saved-thumb { flex: none; width: 112px; }
+  .saved-body { flex: 1; }
+}
 .chip-badge { font-size: 13px; font-weight: 700; padding: 3px 10px; border-radius: 999px; color: var(--marker); background: var(--marker-soft); white-space: nowrap; }
 .link-button { font-size: 14px; font-weight: 700; color: var(--marker); padding: 4px 8px; border-radius: 6px; }
 .link-button:hover { background: var(--marker-soft); }

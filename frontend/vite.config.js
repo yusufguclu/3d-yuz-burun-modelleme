@@ -8,7 +8,7 @@ export default defineConfig({
   server: {
     host: process.env.VITE_HOST === '1',
     port: 5173,
-    proxy: { '/api': target, '/outputs': target },
+    proxy: { '/api': target, '/outputs': target, '/saved': target },
   },
   publicDir: '../assets',
 })
