@@ -32,6 +32,6 @@ Model, [FLAME 2023 Open](https://flame.is.tue.mpg.de/) (Max Planck Institute for
 
 `nose_mask.json` "FLAME Vertex Masks" (FLAME_masks.pkl) dosyasından, `landmark_mapping.json` "FLAME Mediapipe Landmark Embedding" dosyasından ve MediaPipe kanonik yüz ağından (Apache-2.0) türetildi.
 
-**Lisans notu (rapor 10.3):** FLAME indirme sayfasında Vertex Masks ve Mediapipe Landmark Embedding için ayrı bir lisans belirtilmemiş (2026-12-05 kontrolü). Sitenin model lisansında CC-BY-4.0 yalnız FLAME 2023 Open modeli için yazıyor. Bu yüzden ihtiyaten bu iki dosyayı ve onlardan türeyen `nose_mask.json` ile `landmark_mapping.json`'u **ticari kullanım izni belirsiz / ticari olmayan** kabul ediyoruz. Ticari kullanımda burun maskesi geometriden, eşleme yalnız kanonik ağ bükmesiyle yeniden üretilmeli.
+**Lisans notu (rapor 10.3):** `FLAME 2023 Open` (`flame2023_Open.pkl`) açık `CC-BY-4.0` lisanslıdır; ancak indirme portalındaki yardımcı **Vertex Masks** (`FLAME_masks.pkl`) ve **Mediapipe Landmark Embedding** (`mediapipe_landmark_embedding.npz`) dosyaları ayrı bir `CC-BY-4.0` beyanı taşımadığından **FLAME Ticari Olmayan Araştırma Lisansı (Non-Commercial Research)** kapsamında **ticari olmayan** bileşenler olarak işaretlenmiştir. Ticari kullanımda burun maskesi geometriden, eşleme yalnız `MediaPipe` (`Apache-2.0`) kanonik ağ bükmesiyle yeniden üretilmelidir.
 
 T. Li, T. Bolkart, M. J. Black, H. Li, J. Romero. *Learning a model of facial shape and expression from 4D scans.* ACM Transactions on Graphics (SIGGRAPH Asia), 2017.

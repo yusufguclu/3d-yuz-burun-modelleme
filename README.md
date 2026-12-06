@@ -84,7 +84,7 @@ npm --prefix frontend run build
 
 | Bileşen | Kullanım | Lisans Durumu | Not |
 | --- | --- | --- | --- |
-| **FLAME Vertex Masks (`FLAME_masks.pkl`) & MediaPipe Landmark Embedding (`mediapipe_landmark_embedding.npz`)** | `assets/nose_mask.json` ve `assets/landmark_mapping.json` türetimi | **Ticari kullanım izni belirsiz / ticari olmayan** | FLAME indirme sayfasında bu yardımcı dosyalar için ayrı lisans belirtilmemiştir (`assets/README.md`). Ticari kullanımda geometriden yeniden üretilmelidir. |
+| **FLAME Vertex Masks (`FLAME_masks.pkl`) & MediaPipe Landmark Embedding (`mediapipe_landmark_embedding.npz`)** | `assets/nose_mask.json` ve `assets/landmark_mapping.json` türetimi | **FLAME Ticari Olmayan Araştırma Lisansı** (Ticari kullanım: **Hayır**) | `FLAME 2023 Open` (`CC-BY-4.0`) dışında kalan MPI-IS yardımcı dosyaları standart FLAME akademik araştırma lisansına tabidir (`assets/README.md`). Ticari kullanımda burun maskesi geometriden, nokta eşlemesi `MediaPipe` (`Apache-2.0`) kanonik ağ bükmesinden yeniden üretilmelidir. |
 | **`ffmpeg` (`imageio-ffmpeg` içindeki ikili)** | Video kare çözme | **LGPL / GPL** (Python paketi `BSD-2-Clause`) | Dağıtımda gömülü `ffmpeg` ikilisinin LGPL/GPL koşulları geçerlidir. |
 | **`libheif` (`pillow_heif` alttaki kütüphane)** | `HEIC`/`HEIF` okuma | **LGPL** (Python paketi `BSD-3-Clause`) | Bağlayıcı `BSD-3-Clause`, alttaki `libheif` kütüphanesi `LGPL` lisanslıdır. |
 | **NoW veri seti** | Yalnız burun hatası ölçümü (geliştirme değerlendirmesi) | **Ticari olmayan araştırma lisansı** | Modele ve repoya girmedi; yalnızca geliştirme aşamasında doğrulama ölçümü için kullanıldı. |
