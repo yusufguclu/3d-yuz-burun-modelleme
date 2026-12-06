@@ -464,7 +464,15 @@ Alpine.data('app', () => ({
     this.uploadWarnings = []
     const known = new Set([...this.photos, this.video].filter(Boolean).map(entry => `${entry.file.name}:${entry.file.size}`))
     const incoming = Array.from(fileList, (file, index) => ({ file, video: videoExtensions.test(file.name), index }))
-      .filter(({ file }) => !known.has(`${file.name}:${file.size}`))
+      .filter(({ file, video }) => {
+        const key = `${file.name}:${file.size}`
+        if (known.has(key)) {
+          if (!video) this.uploadWarnings.push({ name: file.name, message: 'Bu fotoğraf zaten eklendi' })
+          return false
+        }
+        if (!video) known.add(key)
+        return true
+      })
     try {
       const results = await Promise.allSettled(incoming.map(async ({ file, video, index }) => {
         if (!video && !photoExtensions.test(file.name)) throw new Error('Desteklenen bir fotoğraf veya video seçin.')
