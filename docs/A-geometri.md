@@ -2,7 +2,7 @@
 
 Bu dosya A'nın tek çalışma kaynağıdır: PLAN.md'den A'yı ilgilendiren her şey ve diğer kişilerin işlerinden bize dokunan kısımlar burada. Plan değişirse yalnız ilgili bölüm buraya taşınır.
 
-Son güncelleme: 2026-12-06 (saç hacmi fit.py'ye bağlandı; yuz-tuna'da Laplace kapısına takılıp uygulanmadı, bkz. Faz 3)
+Son güncelleme: 2026-12-06 (saç hacmi: pürüz kapısı tavanı saymıyor, `BURUN_HAIR=force` eklendi; yuz-tuna'da yine Laplace kapısına takılıyor, bkz. Faz 3)
 
 Dal: `feat/a-geometri`. PR: yusufguclu/3d-yuz-burun-modelleme#3 (#2, dal adı değişince kapandı).
 
@@ -315,8 +315,8 @@ Süre: ısınmış ~1,1 sn (CPU), ısınma ~2,5 sn. Bölgeye göre en büyük ha
 
 ### Faz 3 (01:00–06:00) → G3 (v0.9, özellik dondurma) — isteğe bağlı
 
-- [x] Saç hacmi: kafa derisini ön ve profil siluetine göre dışa şişir (aynı siluet kodu, sınırlı ve düzgün). Plan: [sac-plan.md](sac-plan.md) (Parça 2; Parça 1 B'nin dokusunda gerçek saç).
-  - Yöntem: kafa derisi köşeleri normal boyunca, baş maskesi siluetine sınırlı en küçük kareler + Laplace yumuşatmayla itilir (`refine_hair`, fit sonrası). Kapatma: `BURUN_HAIR=0`. yuz-tuna (3 görünüm): IoU önce→sonra 0,16→0,91 / 0,26→0,87 / 0,21→0,87, max 35,0 mm, ~0,47–0,50 sn; ancak Laplace 3,30 mm > 3,0 sınırı olduğundan `applied=false` (köşeler değişmedi); burun sayıları iki çalıştırmada aynı.
+- [x] Saç hacmi (kapıya takılıyor): kafa derisini ön ve profil siluetine göre dışa şişir (aynı siluet kodu, sınırlı ve düzgün). Plan: [sac-plan.md](sac-plan.md) (Parça 2; Parça 1 B'nin dokusunda gerçek saç).
+  - Yöntem: kafa derisi köşeleri normal boyunca, baş maskesi siluetine sınırlı en küçük kareler + Laplace yumuşatmayla itilir (`refine_hair`, fit sonrası). Pürüz kapısı (3,0 mm) tavana (35 mm) dayanan köşeleri ve 2 halka komşusunu saymaz. Anahtarlar: `BURUN_HAIR=0` kapatır, `BURUN_HAIR=force` kapıya takılan adayı yine uygular (görsel kontrol için). yuz-tuna (3 görünüm): `applied=false`, Laplace 3,14 mm > 3,0 (tavandan 8 halka uzakta, kulak hizasının hemen üstünde bir iç köşede; 2 köşe sınırı aşıyor), `capped=true` (köşelerin %1,5'i), IoU önce→sonra 0,16→0,91 / 0,26→0,87 / 0,21→0,87, max 35,0 mm, 0,47 sn; geometri aşaması 5,95 sn, `BURUN_HAIR=0` ile 5,52 sn (+0,43 sn); burun sayıları iki çalıştırmada aynı. `force` ile uygulanınca burun sayıları değişiyor (profil öncesi 1,96→4,18 mm, sonrası 0,95→1,06 mm, nokta hatası sonrası 1,41→1,79 mm): hacim uygulanmadan önce burun/profil tarafıyla birlikte incelenmeli.
 - [ ] Daha pürüzsüz profil için bir kez alt bölme (UV yüz köşesi bazında bölünür).
 - [ ] 4+ yüzde parametre ayarı; Frankfort düzlemine hizalama.
 - [ ] B ile: görünüm başına hata eşiği (kötü görünüm dokudan çıkar).
