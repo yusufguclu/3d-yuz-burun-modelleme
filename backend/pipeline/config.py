@@ -64,11 +64,10 @@ YAW_DIAGONAL_MAX = 60.0  # bunun üstü profil (90)
 
 # SAĞ-SOL İŞARETİ — TEK YER BURASI.
 # Ham yaw MediaPipe dönüşüm matrisinden gelir: atan2(R[0,2], R[2,2]).
-# YAW_SIGN ile çarpıldıktan sonra POZİTİF yaw = "sağ" yuvaları (right_45/right_90).
-# "Sağ" = kişinin KENDİ sağı (kişi başını kendi sağına çevirir; kamera sol yanağı görür).
-# DOĞRULANDI (5 Ara, gerçek fotoğraf): kişi kendi sağına dönünce ham yaw −46,5° çıktı,
-# bu yüzden işaret −1. "Sağ"ın anlamı ekipçe değişirse yalnız bu sayı +1 yapılır.
-YAW_SIGN = -1.0
+# POZİTİF yaw = fotoğrafı çekilen kişinin yüzünün SAĞ tarafı görünür ("right_45"/"right_90": sağ yanak/kulak).
+# NEGATİF yaw = kişinin SOL tarafı görünür ("left_45"/"left_90": sol yanak/kulak).
+# Gerçek çekimlerde kişi sol yanağını gösterince (left_45/90) ham yaw negatif çıktığından işaret +1.
+YAW_SIGN = 1.0
 
 # --- Güvenli mod -----------------------------------------------------------
 # Açıkken: siluet ve video kapalı; yalnız nokta oturtma + ön ağırlıklı doku (PLAN 9. bölüm).

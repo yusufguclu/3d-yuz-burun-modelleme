@@ -1682,41 +1682,55 @@ def _select_video_frames_for_texture(photos: list[View], frames: list[View]) -> 
     used_idx: set[int] = set()
 
     def _sharpness(v: View) -> float:
-        return float((v.qc or {}).get("sharpness") or 0.0)
+        return _view_sharpness(v)
+
+    photo_sharps = [_sharpness(v) for v in photos if _sharpness(v) > 0.0]
+    med_photo_sharp = float(np.median(photo_sharps)) if photo_sharps else 0.0
+    has_core_photos = {"front", "right_45", "left_45"}.issubset(photo_slots)
+
+    def _pick_crisp(cands: list[View], require_sharp: bool = False) -> View | None:
+        if not cands:
+            return None
+        best = max(cands, key=_sharpness)
+        sh_b = _sharpness(best)
+        if require_sharp and med_photo_sharp > 0.0 and 0.0 < sh_b < 0.45 * med_photo_sharp:
+            return None
+        return best
 
     # Ön fotoğraf yoksa (yalnız video) yüzün önü için en keskin ön kareyi seç
     if "front" not in photo_slots and not _covered(0.0, 15.0):
-        cand = [f for f in frames if f.yaw is not None and abs(f.yaw) < 15.0]
-        if cand:
-            best = max(cand, key=_sharpness)
+        best = _pick_crisp([f for f in frames if f.yaw is not None and abs(f.yaw) < 15.0])
+        if best is not None:
             chosen.append(best)
             used_idx.add(best.index)
 
     # Çapraz fotoğraf veya yakın açı eksikse o tarafın 15-60° arasından en keskin kareyi al
     if "right_45" not in photo_slots and not _covered(40.0, 18.0):
-        cand = [f for f in frames if f.yaw is not None and 15.0 <= f.yaw < 60.0]
-        if cand:
-            best = max(cand, key=_sharpness)
+        best = _pick_crisp([f for f in frames if f.yaw is not None and 15.0 <= f.yaw < 60.0])
+        if best is not None:
             chosen.append(best)
             used_idx.add(best.index)
     if "left_45" not in photo_slots and not _covered(-40.0, 18.0):
-        cand = [f for f in frames if f.yaw is not None and -60.0 < f.yaw <= -15.0]
-        if cand:
-            best = max(cand, key=_sharpness)
+        best = _pick_crisp([f for f in frames if f.yaw is not None and -60.0 < f.yaw <= -15.0])
+        if best is not None:
             chosen.append(best)
             used_idx.add(best.index)
 
-    # Kulak önü / yanak kenarı için her iki taraftan en dönük (|yaw| >= 48°) en keskin 1 kare (90° foto yoksa)
+    # Ana 3 fotoğraf tamamsa yalnız gerçekten net (> %45 foto netliği) video karelerini yan boşluklara ekle
     if "right_90" not in photo_slots and not _covered(75.0, 20.0):
-        cand = [f for f in frames if f.index not in used_idx and f.yaw is not None and f.yaw >= 48.0]
-        if cand:
-            best = max(cand, key=_sharpness)
+        best = _pick_crisp(
+            [f for f in frames if f.index not in used_idx and f.yaw is not None and f.yaw >= 48.0],
+            require_sharp=has_core_photos,
+        )
+        if best is not None:
             chosen.append(best)
             used_idx.add(best.index)
     if "left_90" not in photo_slots and not _covered(-75.0, 20.0):
-        cand = [f for f in frames if f.index not in used_idx and f.yaw is not None and f.yaw <= -48.0]
-        if cand:
-            best = max(cand, key=_sharpness)
+        best = _pick_crisp(
+            [f for f in frames if f.index not in used_idx and f.yaw is not None and f.yaw <= -48.0],
+            require_sharp=has_core_photos,
+        )
+        if best is not None:
             chosen.append(best)
             used_idx.add(best.index)
 
@@ -1798,6 +1812,7 @@ def bake_texture(views: list[View], geometry: Geometry, ctx: Context) -> Texture
                     cam_view.is_front = True
 
         # ±90° profil fotoğrafı (veya yüz noktası bulunamayan siluet adayları) için siluet kamerasını kullan
+        used_profile_fit = False
         if cam_view is None and ("silhouette" in (v.roles or []) or str(v.slot or "").endswith("90")):
             cam_view = _camera_view_from_profile_fit(
                 view=v,
@@ -1807,16 +1822,21 @@ def bake_texture(views: list[View], geometry: Geometry, ctx: Context) -> Texture
                 view_id=view_id,
                 f35=f35,
             )
+            used_profile_fit = cam_view is not None
         if cam_view is None:
             continue
 
-        # Keskinlik, yeniden izdüşüm hatası ve foto/video önceliği ağırlığı
-        kind_w = 0.65 if v.kind == "frame" else 1.0
-        err_w = 1.0 / (1.0 + (float(cam_view.reproj_error_px) / 14.0) ** 2)
+        # Keskinlik, çözünürlüğe göre normalize yeniden izdüşüm hatası ve foto/video önceliği ağırlığı
+        kind_w = 0.25 if used_profile_fit else (0.45 if v.kind == "frame" else 1.0)
+        ref_dim = float(
+            max(int(cam_dict.get("width", w)), int(cam_dict.get("height", h)))
+        ) if cam_dict is not None else float(max(w, h))
+        norm_err_px = float(cam_view.reproj_error_px) * (1600.0 / max(ref_dim, 400.0))
+        err_w = 1.0 / (1.0 + (norm_err_px / 12.0) ** 2)
         sh = _view_sharpness(v)
-        sharp_w = float(np.clip(sh / med_sharp, 0.70, 1.35)) if (med_sharp > 0.0 and sh > 0.0) else 1.0
-        if 0.0 < sh < 45.0:
-            sharp_w *= max(0.45, sh / 45.0)
+        sharp_w = float(np.clip((sh / med_sharp) ** 1.15, 0.55, 1.45)) if (med_sharp > 0.0 and sh > 0.0) else 1.0
+        if 0.0 < sh < 55.0:
+            sharp_w *= max(0.30, (sh / 55.0) ** 1.4)
         cam_view.quality_weight = float(kind_w * err_w * sharp_w)
 
         if segmenter is not None:
@@ -1829,7 +1849,8 @@ def bake_texture(views: list[View], geometry: Geometry, ctx: Context) -> Texture
     if not cam_views:
         raise RuntimeError("Hiçbir görüntü için kamera/doku görünümü oluşturulamadı.")
 
-    max_err = 65.0 if used_solvepnp else 18.0
+    max_dim_all = max(max(v.image_rgb.shape[:2]) for v in cam_views)
+    max_err = 65.0 if used_solvepnp else max(18.0, 18.0 * (float(max_dim_all) / 1600.0))
     tex_rgb, stats = blend_multiview_texture(
         vertices_5023=vertices_5023,
         views=cam_views,

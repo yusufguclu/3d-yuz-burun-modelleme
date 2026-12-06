@@ -21,20 +21,18 @@ import numpy as np
 
 from .silhouette import ProfileCamera, ProfileObs
 
-SIDE_MIN_DEG = 25.0      # bundan az dönük görünümde burun dış çizgisi yanağın önünde değil
-SIDE_MAX_DEG = 75.0      # bundan çok dönükse profil siluetı yolu (silhouette.py) daha iyi
+SIDE_MIN_DEG = 32.0      # bundan az dönük görünümde burun yanağın önünde ayrışmaz, iç kenar yakalanır
+SIDE_MAX_DEG = 72.0      # bundan çok dönükse profil siluetı yolu (silhouette.py) daha iyi
 SEARCH_FRAC = 0.042      # kenar arama yarı genişliği (yüz yüksekliği oranı)
 EDGE_REL_THR = 0.22
 OUTLIER_FRAC = 0.0055    # komşu medyanından sapma eşiği (yüz yüksekliği oranı)
 MIN_MATCHES = 12
 MAX_SIDE = 1600          # kenar arama bu çözünürlükte (uzun kenar)
 
-# MediaPipe sol/sağ göz + kaş konturları (45° burun aramasında karşı kirpik/göze sıçramayı engeller)
+# MediaPipe yalnız göz açıklığı poligonları (kaşları silmeden karşı kirpik/irise sıçramayı engeller)
 _EYE_POLYS = (
     [33, 246, 161, 160, 159, 158, 157, 173, 133, 155, 154, 153, 145, 144, 163, 7],
     [362, 398, 384, 385, 386, 387, 388, 466, 263, 249, 390, 373, 374, 380, 381, 382],
-    [70, 63, 105, 66, 107, 55, 65, 52, 53, 46],
-    [300, 293, 334, 296, 336, 285, 295, 282, 283, 276],
 )
 
 
@@ -47,7 +45,7 @@ def _eye_forbid_mask(shape_hw: tuple[int, int], landmarks_norm: np.ndarray | Non
     for idxs in _EYE_POLYS:
         poly = np.round(pts_all[idxs]).astype(np.int32)
         cv2.fillPoly(mask, [poly], 1)
-    pad = max(5, int(round(0.020 * face_h)))
+    pad = max(3, int(round(0.011 * face_h)))
     k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * pad + 1, 2 * pad + 1))
     return cv2.dilate(mask, k, iterations=1) > 0
 
@@ -153,9 +151,10 @@ def side_contour(view_id: str, rgb: np.ndarray, cam: dict, verts: np.ndarray, no
     half = max(4, int(round(SEARCH_FRAC * fh)))
     if subnasale_vid is not None:
         p_sub = pcam.project(verts[[subnasale_vid]])[0]
-        y_tip_ext = float(p_tip[1]) + 0.45 * max(0.0, float(p_sub[1]) - float(p_tip[1]))
+        # Çapraz açıda burun ucu altındaki burun deliği gölgesine dikey sıçramayı önle
+        y_tip_ext = float(p_tip[1]) + 0.16 * max(0.0, float(p_sub[1]) - float(p_tip[1]))
     else:
-        y_tip_ext = float(p_tip[1]) + 0.045 * fh
+        y_tip_ext = float(p_tip[1]) + 0.015 * fh
     y0, y1 = int(math.ceil(min(p_nas[1], p_tip[1]))), int(math.floor(max(p_nas[1], y_tip_ext)))
     ys_all = np.arange(max(0, y0), min(gx_signed.shape[0], y1 + 1), dtype=np.int32)
     if len(ys_all) < MIN_MATCHES:
@@ -166,9 +165,9 @@ def side_contour(view_id: str, rgb: np.ndarray, cam: dict, verts: np.ndarray, no
         from . import nose_contour
 
         edges = nose_contour.local_edges(faces, nose_idx, len(verts))
-        ok_r, xm_r, *_ = nose_contour.rows(pv, edges, ys_all.astype(np.float64) + 0.5, d)
+        ok_r, xm_r, _, _, _, k_r = nose_contour.rows(pv, edges, ys_all.astype(np.float64) + 0.5, d)
         for yi, y in enumerate(ys_all):
-            if not ok_r[yi]:
+            if not ok_r[yi] or abs(float(k_r[yi])) > 2.2:
                 continue
             xm = float(xm_r[yi])
             a, b = int(max(0, xm - half)), int(min(gx_signed.shape[1] - 1, xm + half))

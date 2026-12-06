@@ -14,10 +14,10 @@ from dataclasses import dataclass
 
 import numpy as np
 
-N_MODES = 60
-LAMBDA_ALPHA = 2.0        # mm² / α² (öncül)
-W_PROFILE = 1.3
-W_LANDMARK = 1.0
+N_MODES = 40
+LAMBDA_ALPHA = 1.6        # ana modlarda düşük taban; yüksek frekanslı son modlar tekil değerle bastırılır
+W_PROFILE = 1.8
+W_LANDMARK = 0.65
 ALPHA_MAX = 4.5           # |α_k| bu kadar (σ) ile sınırlı: belirgin kemer ve uç da otursun
 
 
@@ -62,6 +62,9 @@ def fit(verts: np.ndarray, modes: NoseModes, profiles: list, landmark_views: lis
     ln = (v_n0[lmk_f[nose_l]] * lmk_b[nose_l][..., None]).sum(1)
     ln /= np.clip(np.linalg.norm(ln, axis=1, keepdims=True), 1e-8, None)
 
+    sig = np.maximum(modes.sigma, 1e-8)
+    reg_diag = LAMBDA_ALPHA * np.clip((sig[0] / sig) ** 0.75, 1.0, 12.0)
+
     report = {}
     for it in range(iters + 1):
         v = apply(verts, modes, alpha)
@@ -75,6 +78,7 @@ def fit(verts: np.ndarray, modes: NoseModes, profiles: list, landmark_views: lis
             if not len(img):
                 continue
             ok, mx, a, b, s_r, k_r = nose_contour.rows(pv, edges, img[:, 1], obs.direction)
+            ok = ok & (np.abs(k_r) <= 2.4)
             if not ok.any():
                 continue
             img_ok = img[ok]
@@ -132,7 +136,7 @@ def fit(verts: np.ndarray, modes: NoseModes, profiles: list, landmark_views: lis
             break
         A = np.vstack(A_blocks)
         b = np.concatenate(b_blocks)
-        # Gauss-Newton: (AᵀA + λI) Δ = Aᵀ b − λ α
-        delta = np.linalg.solve(A.T @ A + LAMBDA_ALPHA * np.eye(K), A.T @ b - LAMBDA_ALPHA * alpha)
+        # Gauss-Newton: tekil değere göre ölçeklenmiş düzenlileştirme (yüksek frekanslı tırtıkları önler)
+        delta = np.linalg.solve(A.T @ A + np.diag(reg_diag), A.T @ b - reg_diag * alpha)
         alpha = np.clip(alpha + delta, -ALPHA_MAX, ALPHA_MAX)
     return alpha, report

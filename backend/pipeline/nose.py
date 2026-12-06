@@ -78,10 +78,12 @@ def _mask_non_nose_rows(obs, cam, verts: np.ndarray, faces: np.ndarray, nose_idx
     full_x = {int(y): x for x, y in full}
     edges = nose_contour.local_edges(faces, nose_idx, len(verts))
     ok, nx, *_ = nose_contour.rows(pall[nose_idx], edges, obs.contour[:, 1], obs.direction)
+    # Tam profile yakın açılarda (≥ 80°) alın/kaş geçişini koru; yalnız bariz dış kaş/alın taşmasını ele
+    tol_px = 4.0 if abs(cam.yaw) >= 80.0 else 2.2
     bad = np.zeros(len(obs.contour), bool)
     for i, (_, y) in enumerate(obs.contour):
         fx = full_x.get(int(y))
-        if ok[i] and fx is not None and (fx - nx[i]) * obs.direction > 1.5:
+        if ok[i] and fx is not None and (fx - nx[i]) * obs.direction > tol_px:
             bad[i] = True
     obs.border = obs.border | bad
 
@@ -107,7 +109,10 @@ def refine_nose(geometry: Geometry, views: list[View], ctx: Context) -> Geometry
     new_cam = nose_contour.profile_fit_camera()
     fit_cams = {c.get("view_index"): c for c in geometry.cameras} if new_cam else {}
     profiles = []
+    sil_views_used: set[int] = set()
     n_vid_prof = 0
+    from . import nose_edges
+
     for v in views:
         if "silhouette" not in (v.roles or []) or v.image is None:
             continue
@@ -121,9 +126,12 @@ def refine_nose(geometry: Geometry, views: list[View], ctx: Context) -> Geometry
                 img = cv2.resize(img, (round(img.shape[1] * k), round(img.shape[0] * k)), interpolation=cv2.INTER_AREA)
             fc = fit_cams.get(v.index)
             if fc is not None:
-                from .nose_edges import _view_angle
-
-                obs = silhouette.observe(vid, img, direction=_view_angle(np.asarray(fc["R"]))[1])
+                ang_fc, dir_fc = nose_edges._view_angle(np.asarray(fc["R"]))
+                if ang_fc < 70.0:
+                    # 50-70° arası yarı-profilde burun yanağın üstüne biner: siluet yerine kenar (nose_edges) daha güvenlidir
+                    rep["profiles"].append({"view": vid, "skip": f"yarı-profil ({ang_fc:.1f}°); kenar yoluna bırakıldı"})
+                    continue
+                obs = silhouette.observe(vid, img, direction=dir_fc)
             else:
                 obs = silhouette.observe(vid, img)
             fr = (obs.contour[:, 1] >= obs.face_rows[0]) & (obs.contour[:, 1] <= obs.face_rows[1])
@@ -152,6 +160,7 @@ def refine_nose(geometry: Geometry, views: list[View], ctx: Context) -> Geometry
             if v.kind != "image":
                 n_vid_prof += 1
             profiles.append((obs, cam, (float(pb[:, 1].min()), float(pb[:, 1].max()))))
+            sil_views_used.add(v.index)
             rep["profiles"].append({
                 "view": vid, "kind": v.kind, "yaw": round(cam.yaw, 1), "pitch": round(cam.pitch, 1),
                 "cam_mm": round(cam_mm, 2), "camera": "oturtma" if fc is not None else "siluet",
@@ -171,11 +180,9 @@ def refine_nose(geometry: Geometry, views: list[View], ctx: Context) -> Geometry
     # ±45° burun konturu: oturtma kamerası olan çapraz görünümler (zorunlu üç fotoğrafla da çalışır)
     by_index = {v.index: v for v in views}
     if os.environ.get("BURUN_NOSE_EDGES", "1") != "0":
-        from . import nose_edges
-
         for cam in geometry.cameras:
             v = by_index.get(cam.get("view_index"))
-            if v is None or v.image is None or v.landmarks is None or "silhouette" in (v.roles or []):
+            if v is None or v.image is None or v.landmarks is None or v.index in sil_views_used:
                 continue
             vid = f"{v.slot or 'view'}#{v.index}"
             try:

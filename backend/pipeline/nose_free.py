@@ -16,12 +16,14 @@ from pathlib import Path
 import numpy as np
 from scipy.sparse import coo_matrix
 
-LAMBDA_L = 6.0           # yumuşaklık cezası (yeni geniş maskeyle kemer/uç formunu korurken pürüzsüz kalır)
-LAMBDA_S = 0.03
-LAMBDA_M = 1.8
-W_PROFILE = 1.2
-W_LANDMARK = 1.0
-MAX_MM = 8.0
+LAMBDA_L = 18.0          # pürüzsüz Laplace yumuşaklık: segmentasyon basamaklarını ve bıçak kesiklerini önler
+LAMBDA_S = 0.05
+LAMBDA_M = 2.2
+W_PROFILE = 1.4
+W_LANDMARK = 0.50
+HUBER_PROF_MM = 2.5
+HUBER_LMK_MM = 2.0
+MAX_MM = 5.0
 ITERS = 5
 
 _NOSE_JSON = Path(__file__).resolve().parents[2] / "assets" / "nose_mask.json"
@@ -97,6 +99,7 @@ def fit(verts: np.ndarray, flame, profiles: list, landmark_views: list,
             if not len(img):
                 continue
             ok, mx, a, b_e, s_r, k_r = nose_contour.rows(pv, edges, img[:, 1], obs.direction)
+            ok = ok & (np.abs(k_r) <= 2.4)
             if not ok.any():
                 continue
             img_ok = img[ok]
@@ -106,10 +109,11 @@ def fit(verts: np.ndarray, flame, profiles: list, landmark_views: list,
             prof_w.extend([w_obs] * len(r))
             if it == ITERS:
                 continue
+            hub_p = np.sqrt(np.minimum(1.0, HUBER_PROF_MM / np.maximum(np.abs(r), 1e-6)))
             ga, gb = nose_contour.grads(J, a, b_e, s_r, k_r)
             A_prof = np.zeros((len(r), 3 * n), dtype=np.float64)
             r_idx = np.arange(len(r))
-            fac = w_p * obs.direction * cam.mm_per_px
+            fac = (w_p * hub_p) * obs.direction * cam.mm_per_px
             A_prof[r_idx, 3 * a] += fac * ga[:, 0] * w[a]
             A_prof[r_idx, 3 * a + 1] += fac * ga[:, 1] * w[a]
             A_prof[r_idx, 3 * a + 2] += fac * ga[:, 2] * w[a]
@@ -117,7 +121,7 @@ def fit(verts: np.ndarray, flame, profiles: list, landmark_views: list,
             A_prof[r_idx, 3 * b_e + 1] += fac * gb[:, 1] * w[b_e]
             A_prof[r_idx, 3 * b_e + 2] += fac * gb[:, 2] * w[b_e]
             A_blocks.append(A_prof)
-            b_blocks.append(w_p * r)
+            b_blocks.append((w_p * hub_p) * r)
 
         for item in landmark_views:
             cam, pts = item[0], item[1]
@@ -130,13 +134,15 @@ def fit(verts: np.ndarray, flame, profiles: list, landmark_views: list,
             p0, Jl, z = nose_contour.jac_cam(cam, P)
             mm = z / cam["f"] * 1000.0
             r = (pts[flame.lmk.mp_ids[nose_l]] - p0) * mm[:, None]
-            lmk_res.extend(np.linalg.norm(r[vis_idx], axis=1).tolist())
+            rn = np.linalg.norm(r, axis=1)
+            lmk_res.extend(rn[vis_idx].tolist())
             lmk_w.extend(lw[vis_idx].tolist())
             if it == ITERS:
                 continue
             for li in vis_idx:
                 l = nose_l[li]
-                wl = np.sqrt(W_LANDMARK * float(lw[li]))
+                hub_l = min(1.0, HUBER_LMK_MM / max(float(rn[li]), 1e-6))
+                wl = np.sqrt(W_LANDMARK * float(lw[li]) * hub_l)
                 for a_ in range(2):
                     row = np.zeros(3 * n)
                     for corner, bc in zip(lmk_f[l], lmk_b[l]):

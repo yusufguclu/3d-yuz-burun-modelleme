@@ -64,6 +64,56 @@ def _blur_score(crop: np.ndarray) -> float:
     return float(cv2.Laplacian(gray, cv2.CV_64F).var())
 
 
+def _finish_without_face(
+    out: dict,
+    W: list[dict],
+    small: np.ndarray,
+    small_scale: float,
+    slot_hint: str | None,
+    prof: dict | None = None,
+) -> dict:
+    """Yüz noktası yoksa (ya da profil üzerinde uydurulduysa) Pose ile profil tarafını kontrol eder."""
+    if prof is None:
+        try:
+            prof = pose.profile_side(small)
+        except Exception as exc:  # pose hatası kontrolü düşürmesin
+            out["metrics"]["pose_error"] = f"{type(exc).__name__}: {exc}"
+    if prof is not None:
+        prof = dict(prof)
+        for k in ("nose_px", "ear_px"):  # küçültülmüş görüntüden asıl piksele
+            prof[k] = [round(c / small_scale, 1) for c in prof[k]]
+        out["pose"] = prof
+    if prof is not None and prof["is_profile"]:
+        slot = f"{prof['side']}_90"
+        out["slot_guess"] = slot
+        if slot_hint == "front":
+            out["blocking"] = True
+            out["error"] = (
+                "Bu fotoğraf yandan (profil) çekilmiş görünüyor. “Ön” yerine kameraya tam "
+                "karşıdan baktığınız bir fotoğraf koyun."
+            )
+        elif slot_hint and slot_hint != "video" and slot_hint != slot:
+            W.append(warn(
+                "slot_mismatch",
+                f"Bu fotoğraf “{config.SLOT_LABELS_TR[slot]}” açısına benziyor ama "
+                f"“{config.SLOT_LABELS_TR.get(slot_hint, slot_hint)}” yerine kondu. Yer değiştirmek ister misiniz?",
+            ))
+        return out
+    if slot_hint == "front":
+        out["blocking"] = True
+        out["error"] = (
+            "Bu fotoğrafta yüz bulunamadı. Ön fotoğrafta yüzünüz kameraya dönük, "
+            "aydınlık ve kadrajın büyük kısmında olmalı. Lütfen yeniden çekin."
+        )
+    else:
+        W.append(warn(
+            "no_face",
+            "Bu fotoğrafta yüz bulunamadı. Tam yandan (profil) çekimde bu olabilir; "
+            "fotoğrafın doğru yuvada olduğundan emin olun.",
+        ))
+    return out
+
+
 def analyze_image(rgb: np.ndarray, slot_hint: str | None = None) -> dict:
     """Tek görüntü için yuva tahmini, yaw ve uyarılar.
 
@@ -99,49 +149,21 @@ def analyze_image(rgb: np.ndarray, slot_hint: str | None = None) -> dict:
 
     out["face_count"] = len(faces)
     if not faces:
-        # Yüz modeli ~60°'den sonra yüzü kaybeder: tam profil mi? Pose ile burun-kulak konumuna bak.
-        prof = None
-        try:
-            prof = pose.profile_side(small)
-        except Exception as exc:  # pose hatası kontrolü düşürmesin
-            out["metrics"]["pose_error"] = f"{type(exc).__name__}: {exc}"
-        if prof is not None:
-            for k in ("nose_px", "ear_px"):  # küçültülmüş görüntüden asıl piksele
-                prof[k] = [round(c / small_scale, 1) for c in prof[k]]
-            out["pose"] = prof
-        if prof is not None and prof["is_profile"]:
-            slot = f"{prof['side']}_90"
-            out["slot_guess"] = slot
-            if slot_hint == "front":
-                out["blocking"] = True
-                out["error"] = (
-                    "Bu fotoğraf yandan (profil) çekilmiş görünüyor. “Ön” yerine kameraya tam "
-                    "karşıdan baktığınız bir fotoğraf koyun."
-                )
-            elif slot_hint and slot_hint != "video" and slot_hint != slot:
-                W.append(warn(
-                    "slot_mismatch",
-                    f"Bu fotoğraf “{config.SLOT_LABELS_TR[slot]}” açısına benziyor ama "
-                    f"“{config.SLOT_LABELS_TR.get(slot_hint, slot_hint)}” yerine kondu. Yer değiştirmek ister misiniz?",
-                ))
-            return out
-        # Ekip kararı: yalnız kullanıcı dosyayı "Ön" yerine koyduysa engel. İpucusuz dosya
-        # profil olabilir; asıl engel /api/reconstruct'taki küme kuralı.
-        if slot_hint == "front":
-            out["blocking"] = True
-            out["error"] = (
-                "Bu fotoğrafta yüz bulunamadı. Ön fotoğrafta yüzünüz kameraya dönük, "
-                "aydınlık ve kadrajın büyük kısmında olmalı. Lütfen yeniden çekin."
-            )
-        else:
-            W.append(warn(
-                "no_face",
-                "Bu fotoğrafta yüz bulunamadı. Tam yandan (profil) çekimde bu olabilir; "
-                "fotoğrafın doğru yuvada olduğundan emin olun.",
-            ))
-        return out
+        return _finish_without_face(out, W, small, small_scale, slot_hint)
 
     face = faces[0]
+    # 90° profilde FaceLandmarker nadiren hayali bir ön/düşük-yaw yüz uydurur; Pose tam profil görüyorsa ele
+    if face.yaw is not None and abs(face.yaw) < 48.0:
+        try:
+            prof = pose.profile_side(small)
+        except Exception:
+            prof = None
+        if prof is not None and prof["is_profile"] and (
+            (prof["ratio"] >= 2.2 and abs(face.yaw) < 32.0) or prof["ratio"] >= 3.8
+        ):
+            out["face_count"] = 0
+            out["metrics"]["hallucinated_profile"] = True
+            return _finish_without_face(out, W, small, small_scale, slot_hint, prof=prof)
     x0, y0, x1, y1 = face.bbox
     face_h = y1 - y0
     if face_h < 0.30 and max(h, w) > 512:
@@ -293,6 +315,11 @@ def analyze_video(path, fps: float = 3.0, max_frames: int = 120, keep_images: bo
                 _put_profile(best, "right" if last_yaw > 0 else "left", t, sharp, frame, keep_images)
             continue
         f = faces[0]
+        if last_yaw is not None and abs(last_yaw) >= PROFILE_CANDIDATE_MIN_YAW and f.yaw is not None and abs(f.yaw) < 35.0:
+            prof_v = pose.profile_side(frame)
+            if prof_v is not None and prof_v["is_profile"] and prof_v["ratio"] >= 2.2:
+                _put_profile(best, "right" if last_yaw > 0 else "left", t, _blur_score(frame), frame, keep_images)
+                continue
         if last_yaw is None and lead is not None and abs(f.yaw) >= PROFILE_CANDIDATE_MIN_YAW:
             _put_profile(best, "right" if f.yaw > 0 else "left", lead["t"], lead["sharpness"],
                          lead["_image"], keep_images)
