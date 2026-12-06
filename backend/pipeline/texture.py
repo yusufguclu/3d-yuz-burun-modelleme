@@ -850,9 +850,34 @@ def _solve_harmonic_roi(img_roi: np.ndarray, known_roi: np.ndarray) -> np.ndarra
         levels_msk.append(nxt_m)
         cur_i, cur_m = nxt_i, nxt_m
 
+    iters_per_lvl = [18, 30, 50, 80, 120, 160]
+    if _HAS_CUDA and _torch is not None and _F is not None:
+        dev = _torch.device("cuda")
+        with _torch.inference_mode():
+            k4_t = _torch.tensor(
+                [[0.0, 0.25, 0.0], [0.25, 0.0, 0.25], [0.0, 0.25, 0.0]],
+                device=dev,
+                dtype=_torch.float32,
+            ).view(1, 1, 3, 3).expand(3, 1, 3, 3).contiguous()
+            cur_t = _torch.from_numpy(np.ascontiguousarray(levels_img[-1])).to(dev).permute(2, 0, 1).unsqueeze(0)
+            for lvl in range(len(levels_img) - 1, -1, -1):
+                ref_np = levels_img[lvl]
+                msk_np = levels_msk[lvl]
+                if lvl < len(levels_img) - 1:
+                    cur_t = _F.interpolate(cur_t, size=ref_np.shape[:2], mode="bilinear", align_corners=False)
+                ref_t = _torch.from_numpy(np.ascontiguousarray(ref_np)).to(dev).permute(2, 0, 1).unsqueeze(0)
+                msk_t = _torch.from_numpy(np.ascontiguousarray(msk_np)).to(dev).view(1, 1, ref_np.shape[0], ref_np.shape[1])
+                cur_t = _torch.where(msk_t, ref_t, cur_t)
+                if bool(_torch.all(msk_t).item()):
+                    continue
+                n_it = iters_per_lvl[min(lvl, len(iters_per_lvl) - 1)]
+                for _ in range(n_it):
+                    nxt_t = _F.conv2d(_F.pad(cur_t, (1, 1, 1, 1), mode="replicate"), k4_t, groups=3)
+                    cur_t = _torch.where(msk_t, ref_t, nxt_t)
+            return _torch.clamp(cur_t[0].permute(1, 2, 0), 0.0, 255.0).cpu().numpy()
+
     k4 = np.array([[0.0, 0.25, 0.0], [0.25, 0.0, 0.25], [0.0, 0.25, 0.0]], dtype=np.float32)
     cur = levels_img[-1].copy()
-    iters_per_lvl = [18, 30, 50, 80, 120, 160]
     for lvl in range(len(levels_img) - 1, -1, -1):
         ref = levels_img[lvl]
         msk = levels_msk[lvl]
@@ -1944,12 +1969,15 @@ def _select_video_frames_for_texture(photos: list[View], frames: list[View]) -> 
             chosen.append(best)
             used_idx.add(best.index)
 
-    # Ana 3 fotoğraf tamamsa yalnız gerçekten net (> %45 foto netliği) video karelerini yan boşluklara ekle
+    # Ana 3 fotoğraf tamamsa yalnız gerçekten net (> %45 foto netliği) video karelerini yan boşluklara ekle;
+    # yalnız videoda yüzsüz ±90° profil adaylarını da kulak/yanak dokusu için kullan.
     if "right_90" not in photo_slots and not _covered(75.0, 20.0):
         best = _pick_crisp(
             [f for f in frames if f.index not in used_idx and f.yaw is not None and f.yaw >= 48.0],
             require_sharp=has_core_photos,
         )
+        if best is None and not photos:
+            best = _pick_crisp([f for f in frames if f.index not in used_idx and f.slot == "right_90"])
         if best is not None:
             chosen.append(best)
             used_idx.add(best.index)
@@ -1958,6 +1986,8 @@ def _select_video_frames_for_texture(photos: list[View], frames: list[View]) -> 
             [f for f in frames if f.index not in used_idx and f.yaw is not None and f.yaw <= -48.0],
             require_sharp=has_core_photos,
         )
+        if best is None and not photos:
+            best = _pick_crisp([f for f in frames if f.index not in used_idx and f.slot == "left_90"])
         if best is not None:
             chosen.append(best)
             used_idx.add(best.index)
@@ -2036,7 +2066,11 @@ def bake_texture(views: list[View], geometry: Geometry, ctx: Context) -> Texture
             )
             if cam_view is not None:
                 cam_view.yaw_deg, cam_view.pitch_deg = _view_yaw_pitch(cam_view.R)
-                if (v.slot == "front" or (v.yaw is not None and abs(v.yaw) < 15.0)) and abs(cam_view.pitch_deg) < 18.0:
+                if (
+                    v.slot != "bottom"
+                    and (v.slot == "front" or (v.yaw is not None and abs(v.yaw) < 15.0))
+                    and abs(cam_view.pitch_deg) < 18.0
+                ):
                     cam_view.is_front = True
 
         # ±90° profil fotoğrafı (veya yüz noktası bulunamayan siluet adayları) için siluet kamerasını kullan
@@ -2055,7 +2089,10 @@ def bake_texture(views: list[View], geometry: Geometry, ctx: Context) -> Texture
             continue
 
         # Keskinlik, çözünürlüğe göre normalize yeniden izdüşüm hatası ve foto/video önceliği ağırlığı
-        kind_w = 0.25 if used_profile_fit else (0.45 if v.kind == "frame" else 1.0)
+        if not photo_views:
+            kind_w = 0.55 if used_profile_fit else 1.0
+        else:
+            kind_w = 0.25 if used_profile_fit else (0.45 if v.kind == "frame" else 1.0)
         ref_dim = float(
             max(int(cam_dict.get("width", w)), int(cam_dict.get("height", h)))
         ) if cam_dict is not None else float(max(w, h))

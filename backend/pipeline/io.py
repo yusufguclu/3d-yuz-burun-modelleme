@@ -100,6 +100,52 @@ def iter_video_frames(
         gen.close()  # ffmpeg sürecini kapat (Windows'ta dosya kilidi kalmasın)
 
 
+def extract_video_frames_by_index(
+    path: Path,
+    indices: set[int],
+    fps: float = 3.0,
+    max_side: int = 2160,
+) -> dict[int, np.ndarray]:
+    """Seçilen kare indekslerini yüksek çözünürlükle (<= max_side) çıkarır; küçük akışta ek geçiş yapmaz."""
+    out: dict[int, np.ndarray] = {}
+    if not indices:
+        return out
+    import logging
+
+    import imageio_ffmpeg
+
+    logging.getLogger("imageio_ffmpeg").setLevel(logging.ERROR)
+    probe = imageio_ffmpeg.read_frames(str(path))
+    try:
+        meta0 = next(probe)
+        src_w, src_h = meta0.get("size") or (0, 0)
+    finally:
+        probe.close()
+    if max(int(src_w), int(src_h)) <= config.LANDMARK_MAX_SIDE:
+        return out
+
+    vf = (
+        f"fps={fps},"
+        f"scale='if(gt(iw,ih),min({max_side},iw),-2)':'if(gt(iw,ih),-2,min({max_side},ih))'"
+    )
+    gen = imageio_ffmpeg.read_frames(str(path), output_params=["-vf", vf])
+    stop_after = max(indices)
+    try:
+        meta = next(gen)
+        w, h = meta["size"]
+        for i, raw in enumerate(gen):
+            if i > stop_after:
+                break
+            if i not in indices:
+                continue
+            frame = np.frombuffer(raw, dtype=np.uint8)
+            if frame.size == w * h * 3:
+                out[i] = frame.reshape(h, w, 3).copy()
+    finally:
+        gen.close()
+    return out
+
+
 def read_f35(path: Path) -> float | None:
     """EXIF'ten 35 mm eşdeğer odak uzunluğu (mm). Yoksa None.
 
