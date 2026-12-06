@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import math
+import os
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -281,6 +282,84 @@ def _seat_eyeballs(verts: np.ndarray) -> np.ndarray:
     return out
 
 
+# ---------------------------------------------------------------- göz küresi oturtma v2
+#
+# v1 (_seat_eyeballs): kapak köşelerinin küreye uzaklığının %2'lik dilimi 1 mm'den azsa küreyi en çok
+# 1,5 mm geri itiyordu. FLAME şablonunda bile (kusursuz oturmuş göz) bu dilim ≈ −3,3 mm: kapak derisi
+# kornea çıkıntısının ve göz köşelerinin yanında kürenin "yarıçapı" içinde kalır. Sonuç: her modelde
+# göz küresi koşulsuz 1,5 mm içeri itiliyor (çukur göz); gerçekten taşan bir küreyi ise 1,5 mm'den fazla
+# geri alamıyor. v2 şablonu referans alır: şablonda kürenin üstüne oturan kapak köşelerinin (her biri için)
+# küreye uzaklığı kaydedilir; oturtulmuş kafada küre, bu uzaklıklar en iyi korunacak şekilde ötelenir
+# (en küçük kareler; ileri/geri ve yana, ≤ EYE_SEAT_MAX_MM). Böylece hem taşan hem çukur göz düzelir,
+# iris de kapak açıklığının ortasına gelir. Anahtar: BURUN_EYE_SEAT=v1 eski davranış.
+EYE_SEAT_MAX_MM = 3.0
+_EYE_SETS = None
+
+
+def _eye_sets(template: np.ndarray):
+    """Şablondan göz başına (küre köşeleri, kapak köşeleri, kapak–küre uzaklıkları (m), şablon yarıçapı)."""
+    global _EYE_SETS
+    if _EYE_SETS is not None:
+        return _EYE_SETS
+    eyes = None
+    if FLAME_MASKS_PKL.exists():
+        import pickle
+
+        m = pickle.load(FLAME_MASKS_PKL.open("rb"), encoding="latin1")
+        if "left_eyeball" in m and "right_eyeball" in m:
+            eyes = [np.asarray(m["left_eyeball"], np.int64), np.asarray(m["right_eyeball"], np.int64)]
+    if eyes is None:   # FLAME 2023: göz küreleri son 1092 köşe (3931–5022), taraf x işaretinden
+        eb = np.arange(3931, len(template))
+        eyes = [eb[template[eb, 0] > 0], eb[template[eb, 0] < 0]]
+    is_eye = np.zeros(len(template), bool)
+    for e in eyes:
+        is_eye[e] = True
+    others = np.flatnonzero(~is_eye)
+    sets = []
+    for eb in eyes:
+        c0 = template[eb].mean(0)
+        front = template[eb][template[eb, 2] > c0[2]]
+        r0 = float(np.median(np.linalg.norm(front - c0, axis=1)))
+        d = np.linalg.norm(template[others] - c0, axis=1)
+        cand = others[(d < 0.020) & (template[others, 2] > c0[2] + 0.002)]
+        gap0 = np.linalg.norm(template[cand] - c0, axis=1) - r0
+        lid = (gap0 > -0.0015) & (gap0 < 0.0025)          # küreye yaslanan kapak kenarı
+        sets.append((eb, cand[lid], gap0[lid], r0))
+    _EYE_SETS = sets
+    return sets
+
+
+def _seat_eyeballs_v2(verts: np.ndarray, template: np.ndarray) -> tuple[np.ndarray, dict]:
+    out = np.asarray(verts, np.float64).copy()
+    rep = {}
+    for side, (eb, lid, gap0, r0) in zip(("sol", "sag"), _eye_sets(np.asarray(template, np.float64))):
+        if len(lid) < 12:
+            continue
+        c = out[eb].mean(0)
+        front = out[eb][out[eb, 2] > c[2]]
+        r = float(np.median(np.linalg.norm(front - c, axis=1)))
+        target = r + gap0 * (r / r0)
+        P = out[lid]
+        t = np.zeros(3)
+        for _ in range(8):     # Gauss-Newton: |p − (c + t)| ≈ hedef uzaklık
+            q = P - (c + t)
+            dist = np.linalg.norm(q, axis=1).clip(1e-9)
+            res = dist - target
+            J = -q / dist[:, None]
+            step = np.linalg.lstsq(J, -res, rcond=None)[0]
+            t = t + step
+            if np.linalg.norm(step) < 1e-6:
+                break
+        n = np.linalg.norm(t)
+        if n > EYE_SEAT_MAX_MM * 1e-3:
+            t *= EYE_SEAT_MAX_MM * 1e-3 / n
+        before = float(np.abs(np.linalg.norm(P - c, axis=1) - target).mean() * 1000)
+        after = float(np.abs(np.linalg.norm(P - (c + t), axis=1) - target).mean() * 1000)
+        out[eb] += t
+        rep[side] = {"oteleme_mm": [round(float(x) * 1000, 2) for x in t], "kapak_hatasi_mm": [round(before, 2), round(after, 2)]}
+    return out.astype(np.float32), rep
+
+
 def _anchor_vertices() -> dict[str, int]:
     if not ANCHORS_JSON.exists():
         return {}
@@ -322,13 +401,18 @@ def fit_from_views(views, safe_mode: bool = False, device: str = "cpu") -> dict:
     from . import scale
 
     verts, cams, scale_info = scale.apply(res.vertices, res.cameras, scale.measure(fv, res.cameras, res.vertices))
-    verts = _seat_eyeballs(np.asarray(verts, dtype=np.float32))
+    eye_rep = None
+    if os.environ.get("BURUN_EYE_SEAT", "v2") == "v1":
+        verts = _seat_eyeballs(np.asarray(verts, dtype=np.float32))
+    else:
+        verts, eye_rep = _seat_eyeballs_v2(np.asarray(verts, dtype=np.float32), flame.v_template.cpu().numpy())
     anchors = {k: verts[i].round(6).tolist() for k, i in _anchor_vertices().items()}
     return {
         "vertices": verts, "faces": flame.faces_np, "anchors": anchors, "cameras": cams,
         "metrics": {"fit": {"f35": round(res.f35, 2), "beta_norm": round(float(np.linalg.norm(res.beta)), 3),
                             "per_view": res.per_view, "timings_ms": res.timings_ms,
-                            "skipped_views": [{"view": n, "reason": r} for n, r in res.skipped]},
+                            "skipped_views": [{"view": n, "reason": r} for n, r in res.skipped],
+                            "eye_seat": eye_rep},
                     "scale": scale_info},
         "source": "fit",
     }
