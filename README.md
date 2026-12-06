@@ -1,6 +1,6 @@
 # Fotoğraftan 3D Burun Simülasyonu
 
-**Takım:** `zordoru` — Tuna Parlak, Ayberk Alkan, Yusuf Güçlü, Yasin Durak
+**Takım:** `Zordoru` — Tuna Parlak, Yusuf Güçlü, Yasin Durak, Ayberk Alkan
 
 Ön (`0°`), sağ çapraz (`+45°`) ve sol çapraz (`-45°`) fotoğraflardan (isteğe bağlı olarak `±90°` profil, alt açı ve kısa video ile) kişiye özgü dokulu 3D kafa üreten ve burun üzerinde milimetrik düzenleme ile öncesi/sonrası karşılaştırması sunan yerel web uygulaması.
 
@@ -13,7 +13,7 @@
    - `MediaPipe Face Landmarker` (`478` 3B nokta, iris ve kafa pozu) ile `Pose Landmarker` (profil yan doğrulaması) kullanarak açı/yuva (`front`, `right_45`, `left_45`, `right_90`, `left_90`, `bottom`) ataması ve kalite kontrolü yapar.
    - Videolarda saniyede `3` kare taranarak açı kovalarındaki en keskin kareler seçilir ve seçilen kareler `2160 px` uzun kenara kadar orijinal çözünürlükte çıkarılır. Yalnızca video verildiğinde ön ve yan kareler doku ile göz kapağı oturtmaya dahil edilir.
 2. **Kişiye Özgü 3D Kafa ve Burun İnce Ayarı** (`backend/pipeline/{fit,fitting,scale,silhouette,nose,nose_modes,nose_contour,nose_edges,nose_free}.py`)
-   - Sabit topolojili **FLAME 2023 Open** (`5023` köşe, `9976` üçgen) şablonuna çok açılı perspektif oturtma, iris çapı tabanlı gerçek ölçekleme ve göz kapağı oturtma uygular.
+   - Sabit topolojili **FLAME 2023 Open** (`5023` köşe, `9976` üçgen) şablonuna çok açılı perspektif oturtma, göz/iris tabanlı IPD ölçümü (varsayılan `BURUN_SCALE=flame` ortalama kafa ölçeği korunur) ve göz kapağı oturtma uygular.
    - Burna özel PCA şekil modları, profil silueti + burun altı ışınları ve `±45°` kenar konturları üzerinde Laplace-düzgünleştirilmiş serbest burun düzeltmesi (`nose_free`) çalıştırır.
 3. **Çoklu Görünüm UV Doku ve Dışa Aktarma** (`backend/pipeline/{texture,nostrils,ears,export}.py`)
    - `2048×2048` hibrit `LSCM` + `xatlas` UV haritasına kamera görünürlüğü ve `selfie_multiclass_256x256.tflite` segmentasyon maskesi ağırlıklı izdüşüm, CUDA hızlandırmalı Jacobi harmonik yama tamamlama, burun deliği/kulak/çene altı tamamlama uygular.
@@ -87,6 +87,7 @@ npm --prefix frontend run build
 | **FLAME Vertex Masks (`FLAME_masks.pkl`) & MediaPipe Landmark Embedding (`mediapipe_landmark_embedding.npz`)** | `assets/nose_mask.json` ve `assets/landmark_mapping.json` türetimi | **Ticari kullanım izni belirsiz / ticari olmayan** | FLAME indirme sayfasında bu yardımcı dosyalar için ayrı lisans belirtilmemiştir (`assets/README.md`). Ticari kullanımda geometriden yeniden üretilmelidir. |
 | **`ffmpeg` (`imageio-ffmpeg` içindeki ikili)** | Video kare çözme | **LGPL / GPL** (Python paketi `BSD-2-Clause`) | Dağıtımda gömülü `ffmpeg` ikilisinin LGPL/GPL koşulları geçerlidir. |
 | **`libheif` (`pillow_heif` alttaki kütüphane)** | `HEIC`/`HEIF` okuma | **LGPL** (Python paketi `BSD-3-Clause`) | Bağlayıcı `BSD-3-Clause`, alttaki `libheif` kütüphanesi `LGPL` lisanslıdır. |
+| **NoW veri seti** | Yalnız burun hatası ölçümü (geliştirme değerlendirmesi) | **Ticari olmayan araştırma lisansı** | Modele ve repoya girmedi; yalnızca geliştirme aşamasında doğrulama ölçümü için kullanıldı. |
 
 ### Tüm Bileşenler
 
