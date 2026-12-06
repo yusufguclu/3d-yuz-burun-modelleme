@@ -180,6 +180,7 @@ body {
   pointer-events: none;
 }
 .stage-toolbar > * { pointer-events: auto; flex: none; }
+.stage-toolbar:has(.view-menu[open]) { z-index: 21; }
 .stage-toolbar .view-menu { position: static; }
 .view-menu summary { display: flex; align-items: center; cursor: pointer; }
 .view-menu .menu-list { width: min(200px, 100%); }
