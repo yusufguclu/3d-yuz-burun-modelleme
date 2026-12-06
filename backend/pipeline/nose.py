@@ -160,7 +160,10 @@ def refine_nose(geometry: Geometry, views: list[View], ctx: Context) -> Geometry
                 continue
             band = (verts[:, 1] >= nb[0]) & (verts[:, 1] <= nb[1])
             pb = cam.project(verts[band])
+            near_90 = abs(float(cam.yaw)) >= 82.0
             obs.weight = 1.0 if v.kind == "image" else 0.75
+            if not near_90:
+                obs.weight *= 0.65
             if v.kind != "image":
                 n_vid_prof += 1
             rgb_ref = (
@@ -179,8 +182,10 @@ def refine_nose(geometry: Geometry, views: list[View], ctx: Context) -> Geometry
                 y_lo = float(pb[:, 1].min())
                 y_hi = float(q_clean[itip_c, 1]) + 1.0
                 profiles.append((obs_dors, cam, (y_lo, y_hi)))
+                # Yalnız gerçek profile yakın (|yaw| >= 82°) karelerde tam burun altı ışını çalıştır;
+                # 70-81° yarı-profil video karelerinde burun altı oblik gölge olabileceğinden hafif ağırlıkla uyar
                 if len(q_under):
-                    ray_profiles.append((vid, q_under, nrm_under, cam, obs_dors))
+                    ray_profiles.append([vid, q_under, nrm_under, cam, obs_dors, 1.0 if near_90 else 0.28])
                     rays_added = len(q_under)
             else:
                 profiles.append((obs, cam, (float(pb[:, 1].min()), float(pb[:, 1].max()))))
@@ -197,9 +202,12 @@ def refine_nose(geometry: Geometry, views: list[View], ctx: Context) -> Geometry
     has_img_prof = any(r.get("kind") == "image" and "skip" not in r for r in rep["profiles"])
     if n_vid_prof > 1:
         vid_scale = (0.75 if has_img_prof else 0.90) / (n_vid_prof ** 0.5)
-        for obs, _, _ in profiles:
+        for obs, cam_p, _ in profiles:
             if obs.weight < 1.0:
-                obs.weight = float(vid_scale)
+                obs.weight = float(vid_scale * (0.65 if abs(float(cam_p.yaw)) < 82.0 else 1.0))
+    for rp in ray_profiles:
+        rp[4] = float(rp[4].weight) * float(rp[5])
+    ray_profiles = [tuple(rp[:5]) for rp in ray_profiles]
     has_true_profile = len(profiles) > 0
 
     # ±45° burun konturu: oturtma kamerası olan çapraz görünümler (zorunlu üç fotoğrafla da çalışır)
