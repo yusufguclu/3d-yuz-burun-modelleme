@@ -61,9 +61,14 @@ def fit_geometry(views: list[View], ctx: Context) -> Geometry | None:
     g = Geometry(**fit_from_views(views, safe_mode=ctx.safe_mode and not ctx.allow_frames))
     g.metrics.setdefault("fit", {})["warmup_wait_ms"] = waited
     # Saç hacmi: glb'den önce, böylece geometry.glb ve sonraki burun ince ayarı hacimli kafayla çalışır.
-    from .hair_volume import refine_hair
+    # İçe aktarma da korumalı: saç yüzünden oturtma asla düşmez.
+    try:
+        from .hair_volume import refine_hair
 
-    refine_hair(g, views, ctx)
+        refine_hair(g, views, ctx)
+    except Exception as exc:
+        g.metrics["hair"] = {"applied": False, "reason": f"{type(exc).__name__}: {exc}"}
+        log.warning("saç hacmi atlandı: %s", g.metrics["hair"]["reason"])
     # Dokusuz kişiye özgü kafa: B'nin dokulu dışa aktarması yoksa akış bunu sunar (şablon yerine).
     try:
         from .mesh_glb import write_flame_glb

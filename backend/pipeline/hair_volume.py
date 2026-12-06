@@ -11,7 +11,8 @@
            uzaklığına çekilir (tam siluet köşesinde 0'a) (mm)
     ceza:  LAMBDA_LAP ‖L δ‖² (düzgün Laplace, dış komşular 0) + MU ‖δ‖²
   0 ≤ δ ≤ MAX_MM. Siluet köşeleri her yinelemede yeniden seçilir, toplam δ yeniden çözülür.
-  IoU yalnız alın üstü satırlarda ölçülür; kapılardan geçmezse giriş köşeleri aynen döner.
+  IoU yalnız alın üstü satırlarda ölçülür; kapılardan geçmezse giriş köşeleri aynen döner
+  (BURUN_HAIR=force kalite kapılarını, yani IoU kazancı ve pürüzü, geçersiz kılar).
 Birim metre; Y yukarı, +Z yüzün baktığı yön, +X kişinin solu.
 """
 from __future__ import annotations
@@ -50,6 +51,8 @@ CONV_MM = 0.1           # δ iki yineleme arasında bundan az değişirse yakın
 SIL_NDOTV = 0.25        # |n·v| bundan küçük köşe siluet adayıdır
 MIN_IOU_GAIN = 0.002    # alın üstü ortalama IoU kazancı bundan azsa uygulanmaz
 MAX_LAP_MM = 3.0        # çözülen δ'nın Laplace'ı (w'siz) bundan büyükse uygulanmaz (buruşma)
+SAT_FRAC = 0.98         # δ ≥ SAT_FRAC · MAX_MM olan köşe tavana dayanmış sayılır
+SAT_RING = 2            # tavana dayanan köşeler ve bu kadar halka komşusu pürüz ölçüsüne girmez
 MIN_YAW_SPREAD = 25.0   # en az iki görünümün yaw farkı (derece)
 EDGE_PX = 2             # siluet köşesinin izdüşümü model maskesinin kenarına bu kadar yakın olmalı (px)
 _W_MIN = 0.05           # bu ağırlığın altındaki köşeler veri vermez
@@ -140,15 +143,45 @@ def _scalp_laplacian():
     return _laplacian(f.astype(np.int64), scalp_weights()[0], len(v))
 
 
+@lru_cache(maxsize=1)
+def _scalp_adjacency():
+    """Kafa derisi grafiği (yerel numaralar, kendisi hariç): Laplace'ın köşegen dışı dolu girdileri."""
+    A = (_scalp_laplacian() != 0).astype(np.int8).tolil()
+    A.setdiag(0)
+    return A.tocsr()
+
+
+def _saturation_exclude(delta: np.ndarray, k: int | None = None) -> np.ndarray:
+    """Tavana dayanan köşeler (δ ≥ SAT_FRAC · MAX_MM) ve kafa derisi grafiğinde k halka komşuları (bool)."""
+    k = SAT_RING if k is None else k
+    m = np.asarray(delta) >= SAT_FRAC * MAX_MM / 1000.0
+    A = _scalp_adjacency()
+    for _ in range(k):
+        m = m | ((A @ m.astype(np.int8)) > 0)
+    return m
+
+
+def _roughness_mm(delta: np.ndarray, L, exclude_mask: np.ndarray) -> float:
+    """Çözülen alanın pürüzü: max |L δ| (mm), exclude_mask dışındaki köşelerde; hepsi dışlanırsa 0.
+    Tavanın kenarı dışlanır: orada Laplace sınırın kendisinden büyür, buruşmadan değil."""
+    lap = np.abs(L @ np.asarray(delta, np.float64)) * 1000.0
+    keep = ~np.asarray(exclude_mask, bool)
+    return float(lap[keep].max()) if keep.any() else 0.0
+
+
 def _yaw_deg(R: np.ndarray) -> float:
     """Kamera optik ekseninin yatay düzlemdeki açısı (derece; 0 = karşıdan, + = kişinin solundan)."""
     a = np.asarray(R, np.float64)[2]
     return float(np.degrees(np.arctan2(a[0], -a[2])))
 
 
-def _yaw_spread(obs: list[HeadObs]) -> float:
-    yaws = [_yaw_deg(o.R) for o in obs]
+def _spread_deg(yaws: list[float]) -> float:
+    """Açılar arasındaki en büyük fark (derece, 360'a sarmalı)."""
     return max((abs((a - b + 180.0) % 360.0 - 180.0) for a, b in combinations(yaws, 2)), default=0.0)
+
+
+def _yaw_spread(obs: list[HeadObs]) -> float:
+    return _spread_deg([_yaw_deg(o.R) for o in obs])
 
 
 def _sdf(mask: np.ndarray) -> np.ndarray:
@@ -254,19 +287,25 @@ def _data_rows(view: _View, pc, p, model, nrm_c, sel, n_dir, w, delta):
     return loc[keep], a[keep], (a * delta[loc] + res)[keep]
 
 
-def inflate_scalp(verts: np.ndarray, faces: np.ndarray, obs: list[HeadObs]) -> tuple[np.ndarray, dict]:
+def inflate_scalp(verts: np.ndarray, faces: np.ndarray, obs: list[HeadObs],
+                  force: bool = False) -> tuple[np.ndarray, dict]:
     """Kafa derisini gözlenen baş siluetine kadar dışa şişirir. Döner: (yeni köşeler (5023, 3), rapor).
 
-    Kapılar: yaw'ları en az MIN_YAW_SPREAD farklı en az 2 görünüm yoksa, alın üstü ortalama IoU
-    kazancı MIN_IOU_GAIN'den azsa ya da çözülen alanın pürüzü lap_mm = max |L δ| (w'siz) MAX_LAP_MM'yi
-    aşarsa giriş köşeleri aynen döner. lap_applied_mm = max |L (w δ)| yalnız bilgi içindir: w kafa
-    derisi kenarında bir kenar boyunda 0'dan 1'e çıktığı için düzgün ama hacimli saçta da büyür.
-    applied False ise sayısal alanlar (max_mm, mean_mm, lap_mm, lap_applied_mm, iou_after) reddedilen
-    adayı anlatır, dönen köşeleri değil."""
+    Kapılar: yaw'ları en az MIN_YAW_SPREAD farklı en az 2 görünüm yoksa ya da siluet verisi yoksa giriş
+    köşeleri aynen döner. Kalite kapıları: alın üstü ortalama IoU kazancı MIN_IOU_GAIN'den azsa ya da
+    çözülen alanın pürüzü lap_mm MAX_LAP_MM'yi aşarsa da aynen döner; force=True ise aday yine uygulanır
+    (forced=True, kapının kararı `gate`'te). lap_mm = max |L δ| (w'siz), tavana dayanan köşeler
+    (δ ≥ SAT_FRAC · MAX_MM) ve SAT_RING halka komşuları hariç: tavanın kenarı düzgün kalın saçta da
+    basamak yapar, buruşma değildir. capped: tavana dayanan köşe var mı, capped_frac: kafa derisi
+    köşelerinin ne kadarı. lap_applied_mm = max |L (w δ)| yalnız bilgi içindir: w kafa derisi kenarında
+    bir kenar boyunda 0'dan 1'e çıktığı için düzgün ama hacimli saçta da büyür. applied False ise
+    sayısal alanlar (max_mm, mean_mm, lap_mm, lap_applied_mm, capped, iou_after) reddedilen adayı
+    anlatır, dönen köşeleri değil."""
     out = np.array(verts, copy=True)
     views = [o for o in obs if o.mask.any() and not o.mask.all()]
     rep = {"applied": False, "reason": "", "views": len(views), "iou_before": [], "iou_after": [],
-           "max_mm": 0.0, "mean_mm": 0.0, "lap_mm": 0.0, "lap_applied_mm": 0.0}
+           "max_mm": 0.0, "mean_mm": 0.0, "lap_mm": 0.0, "lap_applied_mm": 0.0,
+           "capped": False, "capped_frac": 0.0, "forced": False, "gate": ""}
     if len(views) < 2 or _yaw_spread(views) < MIN_YAW_SPREAD:
         rep["reason"] = "en az iki farklı açıdan görünüm gerekli"
         return out, rep
@@ -325,15 +364,19 @@ def inflate_scalp(verts: np.ndarray, faces: np.ndarray, obs: list[HeadObs]) -> t
         _, p, model = view.render(Vn, faces, data_vid)
         rep["iou_after"].append(float(view.iou_top(model, p)))
     gain = float(np.mean(np.subtract(rep["iou_after"], rep["iou_before"])))
+    sat = _saturation_exclude(delta, k=0)
     rep.update(max_mm=float(disp.max() * 1000.0), mean_mm=float(disp.mean() * 1000.0),
-               lap_mm=float(np.abs(L @ delta).max() * 1000.0),
-               lap_applied_mm=float(np.abs(L @ disp).max() * 1000.0))
+               lap_mm=_roughness_mm(delta, L, _saturation_exclude(delta)),
+               lap_applied_mm=float(np.abs(L @ disp).max() * 1000.0),
+               capped=bool(sat.any()), capped_frac=float(sat.mean()))
     if gain < MIN_IOU_GAIN:
-        rep["reason"] = f"alın üstü IoU kazancı yetersiz ({gain:.4f} < {MIN_IOU_GAIN})"
+        rep["gate"] = f"alın üstü IoU kazancı yetersiz ({gain:.4f} < {MIN_IOU_GAIN})"
+    elif rep["lap_mm"] > MAX_LAP_MM:
+        rep["gate"] = f"Laplace {rep['lap_mm']:.2f} mm > {MAX_LAP_MM} mm (buruşma)"
+    if rep["gate"] and not force:
+        rep["reason"] = rep["gate"]
         return out, rep
-    if rep["lap_mm"] > MAX_LAP_MM:
-        rep["reason"] = f"Laplace {rep['lap_mm']:.2f} mm > {MAX_LAP_MM} mm (buruşma)"
-        return out, rep
+    rep["forced"] = bool(rep["gate"])
     out[idx] = Vn[idx]
     rep["applied"] = True
     return out, rep
@@ -345,7 +388,8 @@ log = logging.getLogger("burun.hair")
 
 
 def _pick_views(geometry, views):
-    """(View, kamera) çiftleri: önce fotoğraflar (ön ilk, sonra |yaw| büyükten), azsa en keskin kareler."""
+    """(View, kamera) çiftleri: önce fotoğraflar (ön ilk, sonra |yaw| büyükten), 2'den azsa video kareleriyle
+    3'e tamamlanır: her adımda kamera yaw açıklığını en çok büyüten (tam dereceye yuvarlı), eşitse en keskin."""
     by_idx = {v.index: v for v in views}
     pairs = [(by_idx[c["view_index"]], c) for c in geometry.cameras if c.get("view_index") in by_idx]
     pairs = [(v, c) for v, c in pairs if v.image is not None]
@@ -357,18 +401,24 @@ def _pick_views(geometry, views):
         imgs.insert(0, front)
     chosen = imgs[:MAX_VIEWS]
     if len(chosen) < 2:
-        frames = sorted((p for p in pairs if p[0].kind == "frame"),
-                        key=lambda p: -float((p[0].qc or {}).get("sharpness") or 0.0))
-        chosen += frames[: 3 - len(chosen)]
+        frames = [p for p in pairs if p[0].kind == "frame"]
+        while len(chosen) < 3 and frames:
+            yaws = [_yaw_deg(c["R"]) for _, c in chosen]
+            base = _spread_deg(yaws)
+            best = min(frames, key=lambda p: (-round(_spread_deg(yaws + [_yaw_deg(p[1]["R"])]) - base),
+                                              -float((p[0].qc or {}).get("sharpness") or 0.0)))
+            frames.remove(best)
+            chosen.append(best)
     return chosen
 
 
 def refine_hair(geometry, views, ctx):
-    """Kafa derisini baş siluetine şişirir; `geometry.vertices` yerinde değişir, rapor `metrics["hair"]`."""
+    """Kafa derisini baş siluetine şişirir; `geometry.vertices` yerinde değişir, rapor `metrics["hair"]`.
+    BURUN_HAIR=0 kapatır; BURUN_HAIR=force kalite kapılarına (IoU kazancı, pürüz) takılan adayı yine uygular."""
     t0 = time.perf_counter()
 
-    def skip(reason):
-        geometry.metrics["hair"] = {"applied": False, "reason": reason}
+    def skip(reason, **extra):
+        geometry.metrics["hair"] = {"applied": False, "reason": reason, **extra}
         return geometry
 
     if os.environ.get("BURUN_HAIR") == "0":
@@ -381,8 +431,13 @@ def refine_hair(geometry, views, ctx):
         return skip("kamera yok")
     try:
         chosen = _pick_views(geometry, views)
+        # açı kapısı segmentasyondan önce, kamera dönüşlerinden: geçemeyecek görünüme ~100 ms harcanmaz
+        if len(chosen) < 2 or _spread_deg([_yaw_deg(c["R"]) for _, c in chosen]) < MIN_YAW_SPREAD:
+            return skip("en az iki farklı açıdan görünüm gerekli", views=len(chosen),
+                        ms=round((time.perf_counter() - t0) * 1000, 1))
         obs = [observe_head(f"{v.index}", v.image, c) for v, c in chosen]
-        new_v, rep = inflate_scalp(geometry.vertices, geometry.faces, obs)
+        new_v, rep = inflate_scalp(geometry.vertices, geometry.faces, obs,
+                                   force=os.environ.get("BURUN_HAIR") == "force")
         geometry.vertices = new_v
         rep["ms"] = round((time.perf_counter() - t0) * 1000, 1)
         geometry.metrics["hair"] = rep
