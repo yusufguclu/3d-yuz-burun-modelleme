@@ -447,6 +447,252 @@ def _bake_front_eyelids(verts: np.ndarray, flame: Flame, res: FitResult, s: floa
     }
 
 
+# MediaPipe göz konturları, kapalı çokgen: köşe -> üst kapak -> öbür köşe -> alt kapak
+MP_EYE_POLYS = (
+    [33, 246, 161, 160, 159, 158, 157, 173, 133, 155, 154, 153, 145, 144, 163, 7],
+    [263, 466, 388, 387, 386, 385, 384, 398, 362, 382, 381, 380, 374, 373, 390, 249],
+)
+EYE_CARVE_MAX_MM = 3.0   # köşe başına en fazla radyal taşıma
+
+
+def _eye_view_maps(P, tris, c, r, R, t, f, ctr, box):
+    """Kutudaki her piksel için ön kamerada deri derinliği ve küre derinliği (yoksa inf)."""
+    x0, y0, x1, y1 = box
+    xs, ys = np.meshgrid(np.arange(x0, x1) + 0.5, np.arange(y0, y1) + 0.5)
+    H, W = xs.shape
+    skin = np.full((H, W), np.inf)
+    q = P @ R.T + t
+    uv = f * q[:, :2] / q[:, 2:3] + ctr
+    for a, b, cc in tris:
+        pa, pb, pc = uv[a], uv[b], uv[cc]
+        lo = np.floor(np.minimum(np.minimum(pa, pb), pc)).astype(int)
+        hi = np.ceil(np.maximum(np.maximum(pa, pb), pc)).astype(int)
+        ix0, iy0 = max(lo[0], x0), max(lo[1], y0)
+        ix1, iy1 = min(hi[0] + 1, x1), min(hi[1] + 1, y1)
+        if ix0 >= ix1 or iy0 >= iy1:
+            continue
+        X = xs[iy0 - y0:iy1 - y0, ix0 - x0:ix1 - x0]
+        Y = ys[iy0 - y0:iy1 - y0, ix0 - x0:ix1 - x0]
+        den = (pb[1] - pc[1]) * (pa[0] - pc[0]) + (pc[0] - pb[0]) * (pa[1] - pc[1])
+        if abs(den) < 1e-12:
+            continue
+        w0 = ((pb[1] - pc[1]) * (X - pc[0]) + (pc[0] - pb[0]) * (Y - pc[1])) / den
+        w1 = ((pc[1] - pa[1]) * (X - pc[0]) + (pa[0] - pc[0]) * (Y - pc[1])) / den
+        w2 = 1.0 - w0 - w1
+        m = (w0 >= -1e-6) & (w1 >= -1e-6) & (w2 >= -1e-6)
+        if not m.any():
+            continue
+        z = w0 * q[a, 2] + w1 * q[b, 2] + w2 * q[cc, 2]
+        sub = skin[iy0 - y0:iy1 - y0, ix0 - x0:ix1 - x0]
+        np.minimum(sub, np.where(m, z, np.inf), out=sub)
+    cc3 = R @ c + t
+    d = np.stack([(xs - ctr[0]) / f, (ys - ctr[1]) / f, np.ones_like(xs)], -1)
+    aa = (d * d).sum(-1)
+    bb = d @ cc3
+    disc = bb * bb - aa * (cc3 @ cc3 - r * r)
+    sph = np.where(disc > 0, (bb - np.sqrt(np.maximum(disc, 0))) / aa, np.inf)
+    return skin, sph
+
+
+def _opening_profile(mask: np.ndarray):
+    """Açıklık maskesinin en büyük parçası: sol/sağ köşe sütunu, normalize konum, üst/alt sınır satırları."""
+    n, lab, st, _ = cv2.connectedComponentsWithStats(mask.astype(np.uint8), connectivity=8)
+    if n < 2:
+        return None
+    k = 1 + int(np.argmax(st[1:, cv2.CC_STAT_AREA]))
+    m = lab == k
+    cols = np.flatnonzero(m.any(0))
+    if len(cols) < 6:
+        return None
+    L, Rc = int(cols[0]), int(cols[-1])
+    xs = np.arange(L, Rc + 1)
+    top = np.full(len(xs), np.nan)
+    bot = np.full(len(xs), np.nan)
+    for j, x in enumerate(xs):
+        rows = np.flatnonzero(m[:, x])
+        if len(rows):
+            top[j], bot[j] = rows[0], rows[-1] + 1.0
+    ok = np.isfinite(top)
+    top = np.interp(xs, xs[ok], top[ok])
+    bot = np.interp(xs, xs[ok], bot[ok])
+    kern = np.ones(5) / 5.0
+    if len(xs) > 10:
+        top = np.convolve(np.pad(top, 2, mode="edge"), kern, mode="valid")
+        bot = np.convolve(np.pad(bot, 2, mode="edge"), kern, mode="valid")
+    return float(L), float(Rc + 1), (xs - L) / max(1.0, float(Rc + 1 - L)), top, bot
+
+
+def _carve_eye_openings(verts: np.ndarray, template: np.ndarray, faces: np.ndarray, nose_vertices, cam: dict,
+                        pts_px: np.ndarray) -> tuple[np.ndarray, dict]:
+    """Ön kamerada görünen göz açıklığını fotoğraftaki kapak konturuna oturtur.
+
+    FLAME'de göz deliği yok: açıklık, kürenin deriden göründüğü yer. Ön kamerada şu anki açıklığın
+    üst/alt sınırı ve köşeleri fotoğrafın MediaPipe göz konturuyla karşılaştırılır; kapak derisi aradaki
+    farka göre küre merkezi etrafında kaydırılır (küreye uzaklığı korunur, kapak küreye gömülmez).
+    Kapak kenarında tam, 6 mm ötede sıfır etki. Böylece dokudaki kapak çizgisi geometriyle çakışır.
+    """
+    out = np.asarray(verts, np.float64).copy()
+    R = np.asarray(cam["R"], np.float64)
+    t = np.asarray(cam["t"], np.float64).reshape(3)
+    f = float(cam["f"])
+    ctr = np.array([float(cam["cx"]), float(cam["cy"])])
+    faces = np.asarray(faces)
+    Rinv = R.T
+
+    def cxyz(P):
+        return P @ R.T + t
+
+    def proj(P):
+        q = cxyz(P)
+        return f * q[:, :2] / q[:, 2:3] + ctr
+
+    sets = _eye_sets(np.asarray(template, np.float64))
+    is_eb = np.zeros(len(out), bool)
+    for eb, *_ in sets:
+        is_eb[eb] = True
+    fixed = is_eb.copy()
+    if nose_vertices is not None and len(nose_vertices):
+        fixed[np.asarray(nose_vertices)] = True
+    skin_faces = faces[~is_eb[faces].any(1)]
+    pts = np.asarray(pts_px, np.float64)
+    polys = [pts[ids] for ids in MP_EYE_POLYS]
+    cap = EYE_CARVE_MAX_MM * 1e-3
+    rep = {}
+    for side, (eb, *_) in zip(("sol", "sag"), sets):
+        c = out[eb].mean(0)
+        front = out[eb][out[eb, 2] > c[2]]
+        if not len(front):
+            continue
+        r = float(np.median(np.linalg.norm(front - c, axis=1)))
+        uc = proj(c[None])[0]
+        poly = min(polys, key=lambda P: float(np.linalg.norm(P.mean(0) - uc)))
+        w_px, h_px = float(np.linalg.norm(poly[0] - poly[8])), float(np.ptp(poly[:, 1]))
+        if not np.isfinite(poly).all() or w_px < 8.0 or h_px < 0.12 * w_px:
+            rep[side] = {"atlandi": "göz kapalı ya da kontur bozuk"}
+            continue
+        if float(np.linalg.norm(poly.mean(0) - uc)) > 0.6 * w_px:
+            rep[side] = {"atlandi": "kontur küreyle eşleşmedi"}
+            continue
+        cc = cxyz(c[None])[0]
+        zc = float(cc[2])
+        mmpp = zc / f                                    # m / piksel (küre derinliğinde)
+        near = (np.linalg.norm(out - c, axis=1) < r + 0.012) & (cxyz(out)[:, 2] < zc)
+        K = np.flatnonzero(near & ~fixed)
+        tris = skin_faces[(np.linalg.norm(out[skin_faces] - c, axis=2) < r + 0.014).any(1)]
+        if len(K) < 20 or not len(tris):
+            continue
+        half = int(np.ceil(max(1.6 * r / mmpp, 0.75 * w_px))) + 4
+        box = (int(uc[0]) - half, int(uc[1]) - half, int(uc[0]) + half, int(uc[1]) + half)
+        pm = np.zeros((box[3] - box[1], box[2] - box[0]), np.uint8)
+        cv2.fillPoly(pm, [np.round(poly - [box[0], box[1]]).astype(np.int32)], 1)
+        tgt = _opening_profile(pm.astype(bool))
+        if tgt is None:
+            continue
+
+        def globe():
+            skin, sph = _eye_view_maps(out, tris, c, r, R, t, f, ctr, box)
+            return sph < skin - 5e-5
+
+        def iou(gl):
+            return float((gl & (pm > 0)).sum() / max(1, (gl | (pm > 0)).sum()))
+
+        base = out[K].copy()
+        gl = globe()
+        iou0 = iou(gl)
+        steps = []
+        # K içindeki komşuluklar (kayma alanı yumuşatma için; K dışı komşular 0 kayma = sabit sınır)
+        loc = np.full(len(out), -1)
+        loc[K] = np.arange(len(K))
+        e_all = np.concatenate([faces[:, [0, 1]], faces[:, [1, 2]], faces[:, [2, 0]]])
+        e_all = np.unique(np.sort(e_all, 1), axis=0)
+        e_k = e_all[(loc[e_all[:, 0]] >= 0) | (loc[e_all[:, 1]] >= 0)]
+        deg = np.zeros(len(K))
+        np.add.at(deg, loc[e_k[:, 0]][loc[e_k[:, 0]] >= 0], 1.0)
+        np.add.at(deg, loc[e_k[:, 1]][loc[e_k[:, 1]] >= 0], 1.0)
+
+        def smooth(D, n_it=4):
+            for _ in range(n_it):
+                full = np.zeros((len(out), 3))
+                full[K] = D
+                acc = np.zeros((len(K), 3))
+                a_, b_ = e_k[:, 0], e_k[:, 1]
+                ma, mb = loc[a_] >= 0, loc[b_] >= 0
+                np.add.at(acc, loc[a_][ma], full[b_][ma])
+                np.add.at(acc, loc[b_][mb], full[a_][mb])
+                D = 0.5 * D + 0.5 * acc / np.maximum(deg, 1.0)[:, None]
+            return D
+
+        for _ in range(6):
+            cur = _opening_profile(gl)
+            if cur is None:
+                break
+            Lc, Rc, sc, topc, botc = cur
+            Lt, Rt, st_, topt, bott = tgt
+            p = proj(out[K]) - [box[0], box[1]]
+            u, v = p[:, 0], p[:, 1]
+            sv = (u - Lc) / max(1.0, Rc - Lc)
+            s_cl = np.clip(sv, 0.0, 1.0)
+            yu_c, yl_c = np.interp(s_cl, sc, topc), np.interp(s_cl, sc, botc)
+            yu_t, yl_t = np.interp(s_cl, st_, topt), np.interp(s_cl, st_, bott)
+            upper = v < 0.5 * (yu_c + yl_c)
+            dv = np.where(upper, yu_t - yu_c, yl_t - yl_c)
+            # köşelerde 16 noktalık kontur kaba (köşe ile ilk nokta arası düz çizgi): dikey düzeltme köşeye doğru azalır
+            te = np.clip(np.minimum(s_cl, 1.0 - s_cl) / 0.18, 0.0, 1.0)
+            dv = dv * (0.2 + 0.8 * te * te * (3.0 - 2.0 * te))
+            du = (Lt + sv * (Rt - Lt)) - u
+            dist = np.where(upper, np.abs(v - yu_c), np.abs(v - yl_c))
+            over = np.maximum(0.0, np.maximum(Lc - u, u - Rc))
+            dist_mm = np.hypot(dist, over) * mmpp * 1000.0
+            tt = np.clip((dist_mm - 1.5) / 4.5, 0.0, 1.0)
+            wgt = 1.0 - tt * tt * (3.0 - 2.0 * tt)
+            if float(np.max(np.hypot(du, dv) * wgt)) < 0.5:
+                break
+            tp = p + np.stack([du, dv], 1) * wgt[:, None] + [box[0], box[1]]
+            # (c, ρ) küresi üzerinde kayma: şu anki ve hedef pikselin ışın kesişimlerinin farkı eklenir
+            # (köşenin bulunduğu yakın/uzak kesişim dalı korunur; fark sıfırsa köşe kıpırdamaz)
+            rho = np.linalg.norm(out[K] - c, axis=1)
+            zv = cxyz(out[K])[:, 2]
+
+            def hit(px_, far):
+                d = np.stack([(px_[:, 0] - ctr[0]) / f, (px_[:, 1] - ctr[1]) / f, np.ones(len(px_))], 1)
+                aa = (d * d).sum(1)
+                bb = d @ cc
+                disc = bb * bb - aa * (cc @ cc - rho * rho)
+                sq = np.sqrt(np.maximum(disc, 0.0))
+                sh = np.where(far, bb + sq, bb - sq) / aa
+                return d * sh[:, None], disc > 0, sh
+
+            cur_px = p + [box[0], box[1]]
+            n_near, okn, shn = hit(cur_px, np.zeros(len(K), bool))
+            far = np.abs(shn - zv) > np.abs(hit(cur_px, np.ones(len(K), bool))[2] - zv)
+            h0, ok0, _ = hit(cur_px, far)
+            h1, ok1, _ = hit(tp, far)
+            ok = ok0 & ok1 & (wgt > 0)
+            dw = (h1 - h0) @ Rinv.T
+            # kürenin kameraya yan bakan (sıyırma) bölgesinde küçük piksel kayması büyük derinlik kaymasına döner:
+            # 3B kayma, görüntüdeki kaymanın 1,6 katıyla sınırlı
+            img_m = np.linalg.norm(tp - cur_px, axis=1) * zv / f
+            dn = np.linalg.norm(dw, axis=1)
+            dw *= np.minimum(1.0, 1.6 * img_m / np.maximum(dn, 1e-12))[:, None]
+            neww = out[K] + dw
+            upd = out[K].copy()
+            upd[ok] = neww[ok]
+            mv = smooth(upd - base)
+            n = np.linalg.norm(mv, axis=1)
+            out[K] = base + mv * np.minimum(1.0, cap / np.maximum(n, 1e-12))[:, None]
+            gl = globe()
+            steps.append([int(ok.sum()), round(iou(gl), 3)])
+        iou1 = iou(gl)
+        moved = np.linalg.norm(out[K] - base, axis=1)
+        if iou1 < iou0:                                   # kötüleştiyse geri al
+            out[K] = base
+            rep[side] = {"iou": [round(iou0, 3), round(iou1, 3)], "geri_alindi": True, "adimlar": steps}
+            continue
+        rep[side] = {"iou": [round(iou0, 3), round(iou1, 3)], "adimlar": steps,
+                     "tasinan": int(np.sum(moved > 1e-5)), "max_mm": round(float(moved.max() * 1000), 2)}
+    return out.astype(np.float32), rep
+
+
 def _anchor_vertices() -> dict[str, int]:
     if not ANCHORS_JSON.exists():
         return {}
@@ -500,13 +746,23 @@ def fit_from_views(views, safe_mode: bool = False, device: str = "cpu") -> dict:
             verts, lid_rep = _bake_front_eyelids(np.asarray(verts, dtype=np.float32), flame, res, s_app)
         except Exception as exc:  # göz kapağı aktarımı başarısızsa ifadesiz şekille devam
             lid_rep = {"uygulandi": False, "neden": f"{type(exc).__name__}: {exc}"}
+    carve_rep = None
+    if os.environ.get("BURUN_EYE_CARVE", "1") != "0":
+        try:
+            fi = _front_view_index(res.cameras)
+            pts = {x.name: x.pts_px for x in fv}.get(res.cameras[fi]["view_id"]) if fi is not None else None
+            if pts is not None:
+                verts, carve_rep = _carve_eye_openings(np.asarray(verts, dtype=np.float32), flame.v_template.cpu().numpy(),
+                                                       flame.faces_np, getattr(flame, "nose_vertices", None), cams[fi], pts)
+        except Exception as exc:  # oyma başarısızsa önceki şekille devam
+            carve_rep = {"hata": f"{type(exc).__name__}: {exc}"}
     anchors = {k: verts[i].round(6).tolist() for k, i in _anchor_vertices().items()}
     return {
         "vertices": verts, "faces": flame.faces_np, "anchors": anchors, "cameras": cams,
         "metrics": {"fit": {"f35": round(res.f35, 2), "beta_norm": round(float(np.linalg.norm(res.beta)), 3),
                             "per_view": res.per_view, "timings_ms": res.timings_ms,
                             "skipped_views": [{"view": n, "reason": r} for n, r in res.skipped],
-                            "eye_seat": eye_rep, "eye_lid": lid_rep},
+                            "eye_seat": eye_rep, "eye_lid": lid_rep, "eye_carve": carve_rep},
                     "scale": scale_info},
         "source": "fit",
     }
